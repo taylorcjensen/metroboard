@@ -1,0 +1,91 @@
+:root {
+  color-scheme: dark;
+  --ink: #f4f1e8;
+  --dim: #b3b4ad;
+  --gold: #ffce86;
+  --edge: #41413d;
+  background: #171817;
+  color: var(--ink);
+  font: 15px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: auto; max-width: 1540px; padding: 0 clamp(16px, 4vw, 68px) }
+header, h1, .row, .switch, .inspection, #health summary, #three { display: flex; align-items: center; gap: 10px }
+header, .row, .inspection { justify-content: space-between }
+header { border-bottom: 1px solid var(--edge); min-height: 76px }
+h1, h2 { margin: 0; letter-spacing: -.035em; font-size: 21px; font-weight: 650 }
+h1 span:last-child { font-size: 15px; font-weight: 450; letter-spacing: 0; color: var(--dim); margin-left: 6px }
+.mark, #three b { display: grid; place-items: center; border-radius: 50%; background: var(--gold); color: #171817; width: 34px; height: 34px; font: 800 23px Arial }
+#health { position: relative; font-size: 14px }
+#health summary { cursor: pointer; padding: 12px 0 }
+#health summary::-webkit-details-marker { display: none }
+#health summary::after { content: ''; border: solid var(--dim); border-width: 0 1px 1px 0; width: 6px; height: 6px; transform: translateY(-2px) rotate(45deg) }
+#mode { font-weight: 650; color: var(--gold) }
+#mode::before { content: ''; display: inline-block; background: currentColor; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px }
+#mode.live { color: #8eddaf }
+#feeds { position: absolute; z-index: 2; right: 0; top: 100%; background: #282927; padding: 16px; width: min(335px,90vw); box-shadow: 0 12px 40px #0006; border-radius: 12px; overflow-wrap: anywhere }
+#feeds div + div { border-top: 1px solid var(--edge); padding-top: 7px; margin-top: 7px }
+#warnings:not(:empty) { color: var(--gold); margin-top: 12px }
+main { display: grid; grid-template-columns: minmax(0,1fr) clamp(345px,32vw,415px); align-items: start; gap: clamp(20px,4vw,64px); padding: 24px 0 }
+.display { position: sticky; top: 12px; min-width: 0 }
+#viewport { position: relative; overflow: hidden; background: radial-gradient(ellipse at 50% 39%,#4a463e,#252522 79%); border-radius: 16px; height: clamp(440px,calc(100svh - 218px),1080px); user-select: none; touch-action: pan-y; cursor: crosshair }
+#viewport.enlarged { touch-action: none; cursor: grab }
+#viewport.enlarged:active { cursor: grabbing }
+#board { position: absolute; transform-origin: 0 0; pointer-events: none }
+#photo, canvas { position: absolute; width: 100%; height: 100% }
+#photo { filter: drop-shadow(0 16px 18px #0009); visibility: hidden }
+.ready #photo { visibility: visible }
+#marker { position: absolute; border: 2px solid white; border-radius: 50%; transform: translate(-50%,-50%); aspect-ratio: 1; box-shadow: 0 0 0 2px #161616, inset 0 0 0 1px #161616 }
+.zoom { position: absolute; display: grid; gap: 4px; bottom: 14px; right: 14px }
+.zoom button { width: 40px; padding: 0; background: #171817eb }
+.zoom button:not(:last-child) { font-size: 22px }
+.inspection { min-height: 80px; font-size: 14px; color: var(--dim); padding: 12px 0 }
+#station strong { color: var(--ink); font-size: 17px }
+#station small { margin-left: 8px; color: var(--gold); font: 12px ui-monospace, monospace }
+#locate { flex: none }
+fieldset { border: none; margin: 0; padding: 0; min-width: 0 }
+aside, #controls > * { min-width: 0 }
+#controls { display: grid; gap: 12px; grid-template-columns: minmax(0,1fr) }
+hr { margin: 8px 0; border: none; border-top: 1px solid var(--edge); width: 100% }
+button, input, select, .choice span { font: inherit; color: inherit; border: 1px solid var(--edge); border-radius: 9px; background: #242523; padding: 8px 12px; min-height: 40px }
+button, select, .choice, input[type=range], .switch, #power { cursor: pointer }
+button, .choice span { font-size: 14px; font-weight: 550 }
+button:hover:enabled, .choice:hover span, select:hover { background: #343531; border-color: #77766e }
+:focus-visible, .choice input:focus-visible + span { outline: 2px solid var(--gold); outline-offset: 2px }
+:disabled:not(fieldset) { opacity: .55; cursor: default }
+#power { appearance: none; border-radius: 99px; padding: 3px; width: 45px; min-height: 0; margin: 0; background: #52534e }
+#power::before { content: ''; display: block; width: 19px; height: 19px; border-radius: 50%; background: var(--ink) }
+#power:checked { background: var(--gold) }
+#power:checked::before { background: #171817; transform: translateX(18px) }
+#brightness { accent-color: var(--gold); padding: 0; min-height: 24px; margin: -6px 0 0; width: 100% }
+#level { font-variant-numeric: tabular-nums; color: var(--gold) }
+.choices { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 5px }
+.choice { position: relative; min-width: 0; overflow-wrap: anywhere }
+.choice input { position: absolute; opacity: 0; width: 1px; min-height: 0; height: 1px; padding: 0; margin: 0 }
+.choice span { display: grid; place-items: center; text-align: center; height: 100%; padding: 7px 3px }
+.choice input:checked + span, button[aria-pressed=true] { background: #493925; border-color: #be975e; color: var(--gold) }
+#three { padding: 6px 10px; gap: 6px }
+#three b { color: white; background: #d72d27; height: 22px; width: 22px; font-size: 16px }
+#effect { grid-auto-flow: row; grid-template-columns: repeat(3,1fr) }
+#effect span { font-size: 13px }
+p, footer, #count { color: var(--dim); font-size: 13px; margin: 0 }
+#search { font-size: 16px; width: 100% }
+#home { text-align: left; color: var(--gold) }
+#results { max-height: 220px; overflow: auto; display: grid; gap: 4px }
+#results button { text-align: left }
+#results small { display: block; color: var(--dim) }
+footer { padding: 22px 0 }
+@media (max-width: 800px) {
+  main { grid-template-columns: 1fr; gap: 10px; padding-top: 16px }
+  .display { position: static }
+  #viewport { height: min(122vw,75svh) }
+  aside { width: min(100%,540px); margin: auto }
+  header { min-height: 66px }
+  h1 { display: grid; grid-template-columns: auto auto; gap: 0 8px; line-height: 1.15; font-size: 18px }
+  .mark { grid-row: span 2 }
+  h1 span:last-child { margin: 0; font-size: 12px }
+  #health summary { display: grid; grid-template-columns: auto auto; gap: 0 8px; text-align: right }
+  #health summary::after { grid-area: 1/2/3/3 }
+  #count { grid-column: 1; font-size: 12px }
+}

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#171817">
+  <title>New York City · Metroboard</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/board.css">
+  <script defer src="/board.js"></script>
+</head>
+<body>
+  <header>
+    <h1><span class="mark" aria-hidden="true">M</span> Metroboard <span>New York City</span></h1>
+    <details id="health">
+      <summary><span id="mode">Connecting</span> <span id="count"></span></summary>
+      <div id="feeds"></div>
+    </details>
+  </header>
+  <div id="warnings" role="status"></div>
+  <main>
+    <section class="display" aria-label="Virtual subway board">
+      <div id="viewport">
+        <div id="board">
+          <img id="photo" src="/board.png" alt="New York City Metroboard in a walnut frame" draggable="false">
+          <canvas id="sockets" aria-hidden="true"></canvas>
+          <canvas id="lights" aria-hidden="true"></canvas>
+          <div id="marker" hidden></div>
+        </div>
+        <div class="zoom">
+          <button id="plus" aria-label="Zoom in">+</button>
+          <button id="minus" aria-label="Zoom out">−</button>
+          <button id="reset">Fit</button>
+        </div>
+      </div>
+      <div class="inspection">
+        <div id="station" aria-live="polite">Tap a light or search for a station to inspect it.</div>
+        <button id="locate" hidden>Zoom here</button>
+      </div>
+    </section>
+    <aside aria-label="Board settings">
+      <fieldset id="controls" disabled>
+        <div class="row">
+          <h2>Display</h2>
+          <label class="switch">Power <input id="power" type="checkbox" role="switch"></label>
+        </div>
+        <label class="row" for="brightness">Brightness <output id="level" for="brightness"></output></label>
+        <input id="brightness" type="range" min="0" max="255">
+        <div id="color"></div>
+        <div id="motion"></div>
+        <hr>
+        <div class="row">
+          <h2><label for="route">Service</label></h2>
+          <button id="three" aria-pressed="false">Only <b>3</b></button>
+        </div>
+        <select id="route"></select>
+        <div id="direction"></div>
+        <hr>
+        <h2>Effects</h2>
+        <div id="effect"></div>
+        <p id="effectNote">Home sends a warm wave from your station. Home, Express and Ripple play once, then return to trains.</p>
+        <hr>
+        <h2><label for="search">Home station</label></h2>
+        <button id="home" title="Inspect current home station"></button>
+        <input id="search" type="search" placeholder="Station, stop ID or LED #" autocomplete="off" spellcheck="false">
+        <div id="results"></div>
+        <button id="setHome" hidden></button>
+      </fieldset>
+      <footer>MTA real-time subway data · Unofficial display</footer>
+    </aside>
+  </main>
+</body>
+</html>
