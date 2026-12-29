@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/taylorcjensen/metroboard/actions/workflows/ci.yml/badge.svg)](https://github.com/taylorcjensen/metroboard/actions/workflows/ci.yml)
 
-An independent project for Metroboard display changes and future Home Assistant controls. The first modification, **Peak Hold**, changes how trains arrive on the NYC board. The tools build and test files locally. They do not connect to the board or install modifications.
+An independent project for Metroboard display changes and future Home Assistant controls. **Peak Hold** smooths live train animations on the NYC board. The tools build and test files locally. They do not connect to the board or install modifications.
 
 ## Use your own firmware
 
@@ -53,7 +53,13 @@ Never attach firmware, backups, or credentials to an issue or pull request. Revi
 
 ## Build Peak Hold
 
-In pulse mode, a moving train normally jumps to full brightness when the renderer marks it as stopped. Peak Hold lets that LED follow the existing pulse to its next peak. It then holds the LED at the selected brightness. Other trains keep their own pulse timing. The physical switch to solid mode does not change.
+Peak Hold changes live train playback, not the LED driver.
+
+- In Pulse mode, arriving trains finish the current pulse and hold at its peak. Departing trains start pulsing from that peak. The application supplies the brightness curves and line colors.
+- In Pulse and Solid modes, trains fade in and out. When the lines at a station change, the LED blends from its last displayed color.
+- When multiple active line colors share an LED, it cycles smoothly through those colors. The cycle continues while trains are stopped. A single stopped color stays steady. White mode does not cycle colors.
+
+The modification leaves button previews and direct LED writes alone. An effect can pause the train loop, show an instant change, and then resume trains.
 
 Use the NYC 1.0.0 application in `firmware/updated_app/` or `firmware/base_app/`. Include the original `firmware/main.py`. Run:
 
@@ -68,6 +74,8 @@ The tool checks the loader and selected application files against known SHA-256 
 
 The build does not change the original files or the compiled application. At startup, the hook checks the application files and board variant before it activates the modification. It skips `fallback_app/`.
 
+The serial console prints `Peak Hold: live frame` after the first nonblank train frame and `Peak Hold: shared stop` after the first shared stop cycles between distinct colors. These messages occur once per train loop. `Peak Hold: stock fallback` means the modification encountered an error and is handing control back to the original renderer.
+
 ### Check the display behavior locally
 
 This optional check **executes code from your board on your computer**. Use only your own trusted files. Include `firmware/colormaps.json`. Use the Unix port of MicroPython 1.25.0 on macOS or Linux, not standard Python. Replace `OVERLAY` with the directory printed by the build:
@@ -76,7 +84,7 @@ This optional check **executes code from your board on your computer**. Use only
 micropython tools/check_peak_hold.py OVERLAY
 ```
 
-The check runs the supplied startup function and renderer with a simulated LED strip and train feed. It compares each arriving LED with a moving LED at the same pulse phase. It also checks interrupted arrivals and shared stops. It does not test a full boot, physical LEDs, or timing on the ESP32-C3.
+The check runs the supplied startup function and train loop with a simulated LED strip and train feed. It compares the moving pulses with the original renderer and checks arrivals, departures, fades, shared stations, and instant writes while trains are paused. It does not test a full boot, physical LEDs, or timing on the ESP32-C3.
 
 ## Tests
 

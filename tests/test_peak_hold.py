@@ -63,43 +63,95 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(list(self.root.glob("peak-hold-*")), [])
 
 
-class GraceTest(unittest.TestCase):
+class SceneTest(unittest.TestCase):
     def setUp(self):
-        self.buf = bytearray(6)
-        self.parent = SimpleNamespace(write=Mock(), get_buffer=lambda: self.buf)
-        self.metro = SimpleNamespace(parent=self.parent, _pulse_grace={}, _trains_dirty=False,
-                                     adopt_trains=Mock(), _route_color=lambda route: (11, 7, 3))
-        self.event = Mock()
-        self.event.is_set.return_value = True
-        self.grace = peak_hold._Grace(self.metro, self.event)
+        self.buf = bytearray(9)
+        self.buf[6:] = b"aux"
+        self.strip = SimpleNamespace(write=Mock(), get_buffer=lambda: self.buf)
+        self.colors = {"A": [120, 0, 0], "B": [0, 100, 0], "C": [0, 0, 80]}
+        self.metro = SimpleNamespace(
+            count=2, parent=self.strip, _old={}, latest_trains={}, _pulse_offsets=[10, 0],
+            turn_order=lambda: list(self.colors), colormap={}, color_setting="color", brightness="h",
+            PULSE_HOLD_FRAMES=3, NUM_PULSE_STEPS=20, PULSE_GAMMA=1.0, _route_color=self.colors.get,
+            _bake_route=lambda high, low, n, *_: bytearray(
+                value * (n - i) // n for i in range(n + 1) for value in high
+            ),
+        )
+        self.scene = peak_hold._Scene(self.metro)
 
-    def test_independent_peaks_after_turn(self):
-        for led in (0, 1):
-            self.grace[led] = "A"
-        self.buf[:] = bytes([7, 11, 3, 7, 10, 3])  # GRB; only the first is full.
-        self.grace.commit()
-        self.assertEqual(len(self.grace), 2)  # No route turn yet.
-        for led in (0, 1):
-            self.grace.pop(led)
-        self.grace.commit()
-        self.assertEqual(dict(self.grace.items()), {1: "A"})
-        self.buf[4] = 11
-        self.event.is_set.return_value = False
-        self.grace.commit()
-        self.assertTrue(self.grace)
-        self.event.is_set.return_value = True
-        self.grace.commit()
-        self.assertFalse(self.grace)
-        self.assertEqual(self.parent.write.call_count, 4)
+    def update(self, trains, route="A", pulsed=True):
+        self.metro.latest_trains = trains
+        self.scene.turn(route, pulsed)
 
-    def test_early_turn_excludes_a_shared_mover(self):
-        pair = [[0, 1], []]
-        self.metro.latest_trains = {"A": pair, "B": [[], [1]]}
-        self.metro.count = 2
-        self.metro._old = {"A": pair}
-        self.metro._pulse_prev = {"A": [0, 1]}
-        self.grace.clear()
-        self.assertEqual(self.grace.finishing, {0: "A"})
-        self.grace.adopt_trains({"A": [[], [0]]})
-        self.assertFalse(self.grace)
-        self.assertFalse(self.grace.finishing)
+    def frames(self, n, pulsed=True):
+        result = []
+        for _ in range(n):
+            self.scene.draw(pulsed)
+            result.append((self.buf[1], self.buf[0], self.buf[2]))
+        self.assertEqual(self.buf[6:], b"aux")
+        return result
+
+    def test_fades_and_mid_fade_retarget(self):
+        self.update({"A": [[-1, 0, 0, 2], []]})
+        first = self.frames(8)
+        self.assertTrue(0 < first[0][0] < first[-1][0] < 120)
+        self.update({"B": [[0], []]})  # A-to-B handoff at A's turn.
+        mix = self.frames(peak_hold._FADE)
+        self.assertLess(abs(first[-1][0] - mix[0][0]), 4)
+        self.assertTrue(all(r + g > 0 for r, g, _ in mix))
+        self.assertEqual(mix[-1], (0, 100, 0))
+        self.update({}, "B")
+        end = self.frames(peak_hold._FADE)
+        self.assertTrue(0 < end[0][1] < 100)
+        self.assertEqual(end[-1], (0, 0, 0))
+
+    def test_hold_and_restart_at_peak(self):
+        self.update({"A": [[], [0]]})
+        self.frames(peak_hold._FADE)
+        self.update({"A": [[0], []]})
+        arrival = self.frames(self.scene.cycle)
+        self.assertLess(arrival[0][0], 120)
+        self.assertEqual(arrival[-1], (120, 0, 0))
+        self.assertEqual(self.frames(6), [arrival[-1]] * 6)
+        self.update({"A": [[], [0]]})
+        departure = self.frames(self.scene.cycle)
+        self.assertEqual(departure[0], arrival[-1])
+        self.assertIn((0, 0, 0), departure)
+
+    def test_interrupted_stop_resumes_in_phase(self):
+        self.update({"A": [[], [0]]})
+        self.frames(peak_hold._FADE)
+        self.update({"A": [[0], []]})
+        self.frames(2)
+        phase = self.scene.phase[0]
+        self.update({"A": [[], [0]]})
+        self.frames(1)
+        self.assertGreater(phase, 0)
+        self.assertEqual(self.scene.phase[0], phase + 1)
+
+    def test_shared_stop_cycles_all_hues_despite_refreshes(self):
+        self.update({"A": [[0], []], "B": [[0], []], "C": [[], [0]]})
+        self.frames(peak_hold._FADE)
+        frames = []
+        for route in self.colors:
+            self.update(dict(self.metro.latest_trains), route)
+            frames.extend(self.frames(self.scene.steps))
+        for color in self.colors.values():
+            self.assertIn(tuple(color), frames)
+        self.assertTrue(all(sum(frame) >= 80 for frame in frames))
+
+    def test_solid_mode_and_direct_writes(self):
+        self.update({"A": [[], [0]]}, pulsed=False)
+        self.frames(peak_hold._FADE, False)
+        self.assertEqual(self.frames(10, False), [(120, 0, 0)] * 10)
+        self.buf[:3] = b"pop"
+        self.strip.write()
+        self.assertEqual(self.buf[:3], b"pop")
+
+    def test_unsupported_context_falls_back(self):
+        task = Mock(return_value="stock")
+        realtime = SimpleNamespace(train_data_loop=task)
+        peak_hold.attach(realtime)
+        ctx = object()
+        self.assertEqual(realtime.train_data_loop(ctx), "stock")
+        task.assert_called_once_with(ctx)

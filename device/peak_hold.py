@@ -1,4 +1,4 @@
-"""Let a stopped train finish its current pulse in the stock NYC renderer."""
+"""Train-only fades, peak holds and color pulses for NYC 1.0.0."""
 
 
 # Match the NYC 1.0.0 entry point, renderer and callers, not a slot name.
@@ -48,138 +48,315 @@ def install(app_dir):
         try:
             from boardinfo import BoardInfo
             if BoardInfo.get_variant() == "newyork":
-                attach(ctx.lights.metro)
+                import realtime
+                attach(realtime)
         except Exception:
-            pass  # A failed attach must not prevent the stock app from starting.
+            _status("Peak Hold: stock fallback")  # Keep the stock startup.
         return original(ctx, ota_on_boot)
 
     app_main.main = start
 
 
-def _stopped(trains, route, led):
-    # A moving train on any line still owns a shared pixel.
-    pair = trains.get(route) if isinstance(trains, dict) else None
-    if (not isinstance(pair, list) or len(pair) != 2
-            or not isinstance(pair[0], list) or led not in pair[0]):
-        return False
-    for key, other in trains.items():
-        if (key != "v" and isinstance(other, list) and len(other) == 2
-                and isinstance(other[1], list) and led in other[1]):
-            return False
-    return True
+# Bit zero means at least one train is stopped. Other bits identify routes.
+# One physical LED can belong to several route groups.
+_STOP = 1
+_FADE = 15  # frames; the board's normal pulse clock drives all transitions
 
 
-class _Grace:
-    """View of the renderer's grace map while its pulse task is running.
+def _ease(length):
+    # Precompute smoothstep in fixed point. Include both exact endpoints.
+    return tuple((i * i * (3 * length - 2 * i) * 256) // (length ** 3)
+                 for i in range(length + 1))
 
-    The renderer pulses the LEDs in items() using the same phase offsets and
-    color tables as moving trains. Normally it pops them at the route's turn.
-    Keep them in the map until the first full-color frame instead.
-    """
 
-    def __init__(self, metro, event):
-        self.metro = metro
-        self.event = event
-        self.active = metro._pulse_grace
-        self.finishing = {}
-        self.adopt = metro.adopt_trains
-        self.write = metro.parent.write
+class _Scene:
+    """Retain just the train pixels, never the strip's extra control LEDs."""
 
-    def __len__(self):
-        return len(self.active)
+    def __init__(self, metro):
+        from array import array
 
-    def items(self):
-        return self.active.items()
+        self.m = metro
+        self.routes = tuple(metro.turn_order())
+        if not 0 < len(self.routes) <= 15:
+            raise ValueError("Unsupported route map")
+        self.hold = metro.PULSE_HOLD_FRAMES
+        self.steps = metro.NUM_PULSE_STEPS
+        self.cycle = self.steps * 2 + self.hold
+        self.fade = _ease(_FADE)
+        self.wave = _ease(self.steps)
+        self.clock = 0
+        self.palette = None
+        self.settings = None
+        self.snapshot = None
+        self.frame = bytearray(metro.count * 3)
+        self.start = bytearray(len(self.frame))
+        self.age = bytearray(metro.count)
+        self.phase = bytearray(metro.count)
+        self.shown = array("H", bytearray(metro.count * 2))
+        self.wanted = array("H", bytearray(metro.count * 2))
 
-    def __setitem__(self, led, route):
-        # A later route can take over a shared pixel. Its turn is still due.
-        self.finishing.pop(led, None)
-        self.active[led] = route
-
-    def pop(self, led, default=None):
-        route = self.active.get(led)
-        if route is None:
-            return default
-        self.finishing[led] = route
-        return route
-
-    def adopt_trains(self, trains):
-        self.adopt(trains)
-        # A replacement snapshot can arrive before a peak, even if there
-        # are no moving trains left and the renderer won't call clear().
-        if not self.active:
-            return
-        for led in list(self.active):
-            if _stopped(trains, self.active[led], led):
-                continue
-            self.active.pop(led)
-            if self.finishing.pop(led, None) is None and self.event.is_set():
-                # An arrival withdrawn before its turn never made it into the
-                # stopped list. No future turn will clear this orphan pixel.
-                if not any(led in pair[0] for pair in self.metro._old.values()):
-                    self.metro.set_color(led, 0, 0, 0)
-
-    def clear(self):
-        # Called on the first pulse frame after a feed update. A route can
-        # take its turn *before* that frame. The stock code then skips grace
-        # entirely. Enroll those arrivals here; it enrolls later ones itself.
-        m = self.metro
-        trains = m.latest_trains
-        # adopt_trains already removed stale entries. Keep stops which
-        # survived a second snapshot before their first turn or peak.
-        for route, moving in m._pulse_prev.items():
+    def _index(self, trains):
+        # Combine the *whole* snapshot before applying staggered turns.
+        # A handoff between lines must not display an intermediate empty stop.
+        wanted = self.wanted
+        for led in range(len(wanted)):
+            wanted[led] = 0
+        for i, route in enumerate(self.routes):
             pair = trains.get(route)
-            if not pair or m._old.get(route) is not pair or m._route_color(route) is None:
+            if not isinstance(pair, list) or len(pair) != 2:
                 continue
-            for led in moving:
-                if 0 <= led < m.count and _stopped(trains, route, led):
-                    self.active[led] = route
-                    self.finishing[led] = route
+            bit = 2 << i
+            for group in (0, 1):
+                if not isinstance(pair[group], list):
+                    continue
+                mask = bit if group else bit | _STOP
+                for led in pair[group]:
+                    if isinstance(led, int) and 0 <= led < len(wanted):
+                        wanted[led] |= mask
+        self.snapshot = trains
 
-    def commit(self):
-        self.write()
-        if not self.finishing or self.metro._trains_dirty or not self.event.is_set():
+    def turn(self, route, pulsed):
+        m = self.m
+        trains = m.latest_trains
+        if not isinstance(trains, dict):
             return
-        # Inspect the displayed frame, not a timer or an estimated phase.
-        # The physical strip stores GRB, while route colors are RGB.
-        buf = self.metro.parent.get_buffer()
-        done = None
-        for led, route in self.finishing.items():
-            color = self.metro._route_color(route)
-            i = led * 3
-            if color is None or (buf[i] == color[1] and buf[i + 1] == color[0]
-                                 and buf[i + 2] == color[2]):
-                if done is None:
-                    done = []
-                done.append(led)
-        if done:
-            for led in done:
-                self.finishing.pop(led)
-                self.active.pop(led, None)
+        if trains is not self.snapshot:
+            self._index(trains)
+        # Preserve the state used by the board's own button previews.
+        pair = trains.get(route)
+        if isinstance(pair, list) and len(pair) == 2:
+            m._old[route] = pair
+        else:
+            m._old.pop(route, None)
+        bit = 2 << self.routes.index(route)
+        shown, wanted = self.shown, self.wanted
+        for led in range(m.count):
+            old, new = shown[led], wanted[led]
+            if old == new or not (old | new) & bit:
+                continue
+            if (old ^ new) & ~_STOP:
+                # Retarget from the last visible frame, even midway through
+                # another fade. A stop/departure alone never resets a pulse.
+                j = led * 3
+                for k in range(j, j + 3):
+                    self.start[k] = self.frame[k]
+                self.age[led] = 1
+                if not old:
+                    self.phase[led] = m._pulse_offsets[led] if pulsed and not new & _STOP else 0
+            shown[led] = new
 
-    def restore(self):
-        m = self.metro
-        m.parent.write = self.write
-        m.adopt_trains = self.adopt
-        m._pulse_grace = self.active
-        for led in self.finishing:
-            self.active.pop(led, None)
+    def _colors(self):
+        m = self.m
+        settings = m.color_setting, m.brightness
+        if self.palette is m.colormap and settings == self.settings:
+            return
+        self.ramps = {}
+        self.mixes = {}
+        low = (0, 0, 0)
+        if m.color_setting == "wht":
+            low = m.colormap["wht"]["m" if m.brightness == "l" else "l"]
+        for i, route in enumerate(self.routes):
+            high = m._route_color(route)
+            if high is not None:
+                self.ramps[2 << i] = m._bake_route(
+                    high, low, self.steps, m.PULSE_GAMMA, 1.0 / m.PULSE_GAMMA)
+        self.palette = m.colormap
+        self.settings = settings
+
+    def _mix(self, mask):
+        # Identical colors (including white) need no cycling.
+        ramps = []
+        for bit, ramp in self.ramps.items():
+            if mask & bit and ramp not in ramps:
+                ramps.append(ramp)
+        # Don't accumulate combinations across the lifetime of the device.
+        if len(self.mixes) >= 64:
+            self.mixes.clear()
+        self.mixes[mask] = ramps
+        return ramps
+
+    def draw(self, pulsed):
+        if not isinstance(self.m.colormap, dict):
+            return
+        self._colors()
+        buf, src = self.frame, self.start
+        shown, ages, phases = self.shown, self.age, self.phase
+        hold, steps, cycle = self.hold, self.steps, self.cycle
+        clock, mixes = self.clock, self.mixes
+        blended = False
+        for led in range(len(shown)):
+            state, age = shown[led], ages[led]
+            if not state and not age:
+                continue
+            mask = state & ~_STOP
+            colors = mixes.get(mask)
+            if colors is None:
+                colors = self._mix(mask)
+            if not colors:
+                red = green = blue = 0
+            else:
+                # A stop finishes its pulse and parks at phase zero. A
+                # departure starts there, not at the current global phase.
+                phase = phases[led]
+                if not pulsed or state & _STOP:
+                    if phase <= hold or phase == cycle - 1:
+                        phase = 0
+                        phases[led] = 0
+                    else:
+                        phases[led] = phase + 1
+                else:
+                    phases[led] = (phase + 1) % cycle
+                step = phase - hold if phase > hold else 0
+                j = 3 * (cycle - phase if step > steps else step)
+                if len(colors) == 1:
+                    a = colors[0]
+                    red, green, blue = a[j], a[j + 1], a[j + 2]
+                    # Quantization can extend the peak past the hold frames.
+                    if phase and (not pulsed or state & _STOP):
+                        if red == a[0] and green == a[1] and blue == a[2]:
+                            phases[led] = 0
+                else:
+                    # The color clock is independent of the brightness
+                    # clock. Even a stopped train can breathe between hues.
+                    t = clock + self.m._pulse_offsets[led]
+                    index = (t // steps) % len(colors)
+                    a, b = colors[index], colors[(index + 1) % len(colors)]
+                    w = self.wave[t % steps]
+                    if not age and state & _STOP and 0 < w < 256:
+                        blended = True
+                    red = a[j] + ((b[j] - a[j]) * w + 128 >> 8)
+                    j += 1
+                    green = a[j] + ((b[j] - a[j]) * w + 128 >> 8)
+                    j += 1
+                    blue = a[j] + ((b[j] - a[j]) * w + 128 >> 8)
+            j = led * 3
+            if age:
+                w = self.fade[age]
+                green = src[j] + ((green - src[j]) * w + 128 >> 8)
+                red = src[j + 1] + ((red - src[j + 1]) * w + 128 >> 8)
+                blue = src[j + 2] + ((blue - src[j + 2]) * w + 128 >> 8)
+                ages[led] = 0 if age == _FADE else age + 1
+            buf[j], buf[j + 1], buf[j + 2] = green, red, blue
+        self.clock = clock + 1
+        strip = self.m.parent
+        strip.get_buffer()[:len(buf)] = buf
+        strip.write()
+        return blended
 
 
-def attach(metro):
-    original = metro.pulse_in_transit
+def _status(message):
+    # Fixed strings only. No device data or changes to the app's logger.
+    try:
+        print(message)
+    except Exception:
+        pass
 
-    async def run(train_event=None):
-        # Button previews are separate tasks. Do not change them or solid mode.
-        if train_event is None or not isinstance(metro._pulse_grace, dict):
-            return await original(train_event=train_event)
-        grace = _Grace(metro, train_event)
+
+class _View:
+    def __init__(self, source):
+        self.source = source
+
+    def __getattr__(self, name):
+        return getattr(self.source, name)
+
+
+class _Trains(_View):
+    """Visible only to the original train loop, not to other strip users."""
+
+    def __init__(self, ctx):
+        super().__init__(ctx.lights.metro)
+        self.mode = ctx.realtime.get_transit_mode
+        self.scene = _Scene(self.source)
+        self.reported_frame = self.reported_blend = False
+
+    def schedule(self):
+        # That loop uses this value solely to schedule/cancel the pulser
+        # and set the solid flag. Shared hues and fades need a clock even
+        # in Solid. Do not change the real mode or its reported setting.
+        return "PULSED" if self.scene else self.mode()
+
+    def cascade_turn(self, route, solid):
+        if self.scene:
+            try:
+                self.scene.turn(route, self.mode() == "PULSED")
+                return
+            except Exception:
+                self.scene = None
+        self.source.cascade_turn(route, self.mode() != "PULSED")
+
+    async def pulse_in_transit(self, train_event):
+        import asyncio
+        import time
+        from boardinfo import BoardInfo
+
+        if self.scene:
+            interval = max(1, int(BoardInfo.get_pulse_period_ms()) // self.scene.cycle)
+        while self.scene:
+            if not train_event.is_set():
+                await train_event.wait()
+                continue
+            start = time.ticks_ms()
+            try:
+                blended = self.scene.draw(self.mode() == "PULSED")
+                if not self.reported_frame and any(self.scene.frame):
+                    self.reported_frame = True
+                    _status("Peak Hold: live frame")
+                if not self.reported_blend and blended:
+                    self.reported_blend = True
+                    _status("Peak Hold: shared stop")
+            except Exception:
+                self.scene = None
+                break
+            elapsed = time.ticks_diff(time.ticks_ms(), start)
+            await asyncio.sleep_ms(max(4, interval - elapsed))
+        _status("Peak Hold: stock fallback")
+        # On rendering failure, release the extra buffers, relinquish the
+        # clock and let the original train loop manage subsequent frames.
+        import gc
+        gc.collect()
+        if not train_event.is_set():
+            await train_event.wait()
+        solid = self.mode() != "PULSED"
+        self.source.clear()
+        self.source.reload_trains(solid=solid, write=True)
+        if not solid:
+            await self.source.pulse_in_transit(train_event=train_event)
+
+
+class _TrainContext(_View):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.lights = _View(ctx.lights)
+        self.lights.metro = _Trains(ctx)
+        self.realtime = _View(ctx.realtime)
+        self.realtime.get_transit_mode = self.lights.metro.schedule
+
+    # Forward the only fields assigned by the supported train loop.
+    @property
+    def avg_resp_time_ms(self):
+        return self.source.avg_resp_time_ms
+
+    @avg_resp_time_ms.setter
+    def avg_resp_time_ms(self, value):
+        self.source.avg_resp_time_ms = value
+
+    @property
+    def colormap(self):
+        return self.source.colormap
+
+    @colormap.setter
+    def colormap(self, value):
+        self.source.colormap = value
+
+
+def attach(realtime):
+    original = realtime.train_data_loop
+
+    def run(ctx):
         try:
-            metro._pulse_grace = grace
-            metro.adopt_trains = grace.adopt_trains
-            metro.parent.write = grace.commit
-            return await original(train_event=train_event)
-        finally:
-            grace.restore()
+            ctx = _TrainContext(ctx)
+        except Exception:
+            _status("Peak Hold: stock fallback")  # Keep the original context.
+        return original(ctx)
 
-    metro.pulse_in_transit = run
+    realtime.train_data_loop = run

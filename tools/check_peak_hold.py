@@ -1,8 +1,8 @@
 """Local only: run a trusted NYC renderer with MicroPython's Unix port.
 
 This executes supplied code. It is not a sandbox or part of public CI.
-The hardware, data feed, scheduler and main loop are stand-ins. The startup
-function, controller, pulse task, route turns and color map are from the board.
+The hardware, data feed, scheduler and outer main loop are stand-ins. Use
+the supplied startup, train loop, controller, pulse ramps and color map.
 """
 
 import gc
@@ -113,122 +113,160 @@ def rgb(metro, led):
     return frame[i + 1], frame[i], frame[i + 2]
 
 
-def compare_stock(modified):
-    m = boot(modified)
-    m._pulse_offsets[0] = m._pulse_offsets[1] = 17
-    m.adopt_trains({"123": [[], [0, 1]]})
-    m.cascade_turn("123", False)
-    pulse = m.pulse_in_transit(train_event=Stubs)
-    pulse.send(None)
-    m.adopt_trains({"123": [[0], [1]]})
-    pulse.send(None)
-    before = rgb(m, 0)
-    m.cascade_turn("123", False)
-    pulse.send(None)
-    full = tuple(m._route_color("123"))
-    assert rgb(m, 1) != full
-    assert rgb(m, 0) == (rgb(m, 1) if modified else full)
-    print("Modified" if modified else "Stock", "before", before, "after", rgb(m, 0))
-    pulse.close()
-
-
-def sweep(mode, brightness, route, turn, refresh):
-    m = boot()
+def compare_stock(mode, brightness, route, delay, refresh):
+    # Use the unmodified pulser as a reference for the shape of each ramp.
+    m = boot(False)
     m.parent.set_brightness(brightness)
     m.parent.set_color_mode(mode)
     full = tuple(m._route_color(route))
-    cycle = m.NUM_PULSE_STEPS * 2 + m.PULSE_HOLD_FRAMES
+    scene = mod._Scene(m)
+    cycle = scene.cycle
     arrivals = list(range(cycle))
     controls = list(range(cycle, cycle * 2))
-    # Each arriving LED has a moving twin with exactly the same phase.
     for led in arrivals:
         m._pulse_offsets[led] = m._pulse_offsets[led + cycle] = led
     m.adopt_trains({route: [[], arrivals + controls]})
     m.cascade_turn(route, False)
+    scene.turn(route, True)
     pulse = m.pulse_in_transit(train_event=Stubs)
-    pulse.send(None)
+    for _ in range(mod._FADE):
+        pulse.send(None)
+        reference = [rgb(m, led) for led in arrivals]
+        scene.draw(True)
+    assert reference == [rgb(m, led) for led in arrivals]
+    pulse.close()
+
     m.adopt_trains({route: [arrivals, controls], "v": [1, 2]})
     held = set()
-    for frame in range(cycle * 2 + turn):
-        if frame == turn:
-            m.cascade_turn(route, False)
-        if refresh and frame == turn + 10:
+    for frame in range(cycle * 2 + delay):
+        if frame == delay:
+            scene.turn(route, True)
+        if refresh and frame == delay + 10:
             m.adopt_trains({route: [arrivals, controls]})
-            m.cascade_turn(route, False)
-        pulse.send(None)
+            scene.turn(route, True)
+        scene.draw(True)
         for led in arrivals:
             moving = rgb(m, led + cycle)
-            if frame >= turn and moving == full:
+            if frame >= delay and moving == full:
                 held.add(led)
-            expected = full if led in held else moving
-            if rgb(m, led) != expected:
-                raise AssertionError((mode, brightness, route, turn, refresh, frame, led))
-    assert len(held) == cycle and not m._pulse_grace
-    pulse.close()
-    assert isinstance(m._pulse_grace, dict)
+            if rgb(m, led) != (full if led in held else moving):
+                raise AssertionError((mode, brightness, route, delay, refresh, frame, led))
+    assert len(held) == cycle
+    m.adopt_trains({route: [[], arrivals + controls]})
+    scene.turn(route, True)
+    scene.draw(True)
+    assert all(rgb(m, led) == full for led in arrivals)
+    for _ in range(scene.steps):
+        scene.draw(True)
+    assert all(rgb(m, led) != full for led in arrivals)
     return cycle
 
 
-def interrupted_arrival(turned, moving):
-    m = boot()
-    m._pulse_offsets[0] = m._pulse_offsets[1] = 17
-    m.adopt_trains({"123": [[], [0, 1]]})
-    m.cascade_turn("123", False)
-    pulse = m.pulse_in_transit(train_event=Stubs)
-    pulse.send(None)
-    # A second snapshot arrives while the route is waiting for its turn.
-    for _ in range(2):
-        m.adopt_trains({"123": [[0], [1]]})
-        pulse.send(None)
-        assert rgb(m, 0) == rgb(m, 1)
-    if turned:
-        m.cascade_turn("123", False)
-        pulse.send(None)
-        assert rgb(m, 0) == rgb(m, 1)
-    m.adopt_trains({"123": [[], [0, 1] if moving else [1]]})
-    m.cascade_turn("123", False)
-    pulse.send(None)
-    assert not m._pulse_grace
-    assert rgb(m, 0) == (rgb(m, 1) if moving else (0, 0, 0))
+def wait():
+    while not Stubs.enabled:
+        yield "paused"
+
+
+def request(**kwargs):
+    yield from wait()
+    return {"status": 200, "data": Stubs.trains}
+
+
+def schedule(coro):
+    Stubs.pulse = coro
+    return Stubs
+
+
+def check_loop(transit, style):
+    import realtime
+
+    m = boot(False)
+    ctx = Stubs.ctx
+    ctx.realtime = realtime.RealtimeController(Stubs)
+    ctx.train_event = ctx.web = Stubs
+    ctx.realtime.set_update_frequency("FASTEST")
+    ctx.realtime.set_transit_mode(transit)
+    ctx.realtime.set_nyc_dir("ALL")
+    m.parent.set_brightness("HIGH")
+    m.parent.set_color_mode(style)
+    m._pulse_offsets[26] = 17
+    Stubs.trains = {"123": [[26], [0]], "456": [[26], []]}
+    Stubs.pulse = None
+    loop = realtime.train_data_loop(ctx)
+    loop.send(None)
+    loop.send(None)
+    pulse = Stubs.pulse
+    assert pulse is not None and ctx.realtime.get_transit_mode() == transit
+    red, green = (tuple(m._route_color(group)) for group in ("123", "456"))
+
+    def frames(n):
+        result = []
+        for _ in range(n):
+            pulse.send(None)
+            result.append(rgb(m, 26))
+        return result
+
+    start = frames(mod._FADE)
+    # A small first step can round down to black on both color channels.
+    assert sum(start[0]) < sum(start[2]) < sum(start[-1])
+    shared = frames(m.NUM_PULSE_STEPS * 3)
+    if style == "WHITE":
+        assert all(color == red for color in shared)
+    else:
+        assert red in shared and green in shared
+        assert all(sum(color) > 0 for color in shared)
+        assert any(r and g for r, g, b in shared)
+        for a, b in zip(shared, shared[1:]):
+            assert max(abs(x - y) for x, y in zip(a, b)) < 6
+    if transit == "SOLID":
+        assert rgb(m, 0) == red
+
+    # Pause live trains and flash two unrelated frames with no interpolation.
+    Stubs.enabled = False
+    try:
+        for color in ((90, 12, 3), (0, 0, 0)):
+            m.set_color(26, *color)
+            m.parent.write()
+            assert pulse.send(None) == "paused"
+            assert rgb(m, 26) == color
+    finally:
+        Stubs.enabled = True
+
+    # Remove one route, then remove the other. Advance all staggered turns.
+    Stubs.trains = {"123": [[26], []], "456": [[], []]}
+    for _ in m.turn_order():
+        loop.send(None)
+    assert frames(mod._FADE)[-1] == red
+    Stubs.trains = {"123": [[], []], "456": [[], []]}
+    for _ in m.turn_order():
+        loop.send(None)
+    end = frames(mod._FADE)
+    assert sum(red) >= sum(end[0]) > sum(end[2]) > 0
+    assert end[-1] == (0, 0, 0)
     pulse.close()
+    loop.close()
 
 
-def shared_stop(reverse):
-    m = boot()
-    other = next(r for r in m.turn_order() if m._route_color(r) != m._route_color("123"))
-    first, last = (other, "123") if reverse else ("123", other)
-    m._pulse_offsets[0] = 17
-    m.adopt_trains({"123": [[], [0]], other: [[], [0]]})
-    m.cascade_turn(first, False)
-    m.cascade_turn(last, False)
-    pulse = m.pulse_in_transit(train_event=Stubs)
-    pulse.send(None)
-    m.adopt_trains({"123": [[0], []], other: [[0], []]})
-    m.cascade_turn(first, False)
-    cycle = m.NUM_PULSE_STEPS * 2 + m.PULSE_HOLD_FRAMES
-    for _ in range(cycle):
-        pulse.send(None)
-    assert dict(m._pulse_grace.items()) == {0: last}
-    m.cascade_turn(last, False)
-    for _ in range(cycle):
-        pulse.send(None)
-    assert not m._pulse_grace and rgb(m, 0) == tuple(m._route_color(last))
-    pulse.close()
-
-
-compare_stock(False)
-compare_stock(True)
-for flag in (False, True):
-    interrupted_arrival(flag, False)
-    interrupted_arrival(flag, True)
-    shared_stop(flag)
-print("Passed interrupted arrivals and shared stops.")
+Stubs.enabled = True
+Stubs.wait = wait
+Stubs.is_set = lambda: Stubs.enabled
+Stubs.sleep_ms = Stubs.sleep
+Stubs.aget = request
+Stubs.done = lambda: False
+Stubs.create_task = schedule
+Stubs.supervised = lambda coro, key: coro
+Stubs.error = Stubs.warning
+boot()  # Install the hook once through the supplied startup function.
+for transit in ("PULSED", "SOLID"):
+    for style in ("COLOR", "WHITE"):
+        check_loop(transit, style)
+print("Passed train-loop checks: shared stops, fades, pause and instant direct writes.")
 count = 0
 for level in ("LOW", "MED", "HIGH"):
     for style in ("WHITE", "COLOR"):
-        for group in boot().turn_order():
+        for group in boot(False).turn_order():
             for delay in (0, 10):
                 for repeat in (False, True):
-                    count += sweep(style, level, group, delay, repeat)
+                    count += compare_stock(style, level, group, delay, repeat)
                     gc.collect()
-print("Passed", count, "arrival checks with the supplied renderer.")
+print("Passed", count, "arrival and departure cases with the supplied color ramps.")
