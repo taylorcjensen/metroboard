@@ -193,6 +193,38 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         reader.feed_eof()
         return await response(reader, Decoder(self.fail))
 
+    async def test_reused_storage_after_a_partial_feed(self):
+        class Stream(asyncio.StreamReader):
+            blocked = True
+
+            async def readinto(self, view):
+                if self.blocked:
+                    self.blocked = False
+                    return None
+                data = await self.read(min(3, len(view)))
+                view[:len(data)] = data
+                return len(data)
+
+        record = bytearray(4096)
+        scratch = memoryview(bytearray(2048))
+
+        async def parse(raw):
+            reader = Stream()
+            reader.feed_data(b"HTTP/1.1 200 OK\r\n" + raw)
+            reader.feed_eof()
+            decoder = Decoder(self.fail, record)
+            self.assertIs(decoder.reader.buf, record)
+            return await response(reader, decoder, scratch)
+
+        data = b"\x0a\x07\x0a\x032.0\x18\x64"
+        fixed = b"Content-Length: 9\r\n\r\n"
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            await parse(fixed + data[:-1])
+        chunked = b"Transfer-Encoding: chunked\r\n\r\n"
+        self.assertEqual(await parse(chunked + b"4\r\n" + data[:4]
+                                     + b"\r\n5\r\n" + data[4:] + b"\r\n0\r\n\r\n"), 100)
+        self.assertEqual(await parse(fixed + data[:-1] + b"\x65"), 101)
+
     async def test_length_or_chunked_only(self):
         header = b"\x0a\x07\x0a\x032.0\x18\x64"
         length = b"Content-Length: %d\r\n" % len(header)

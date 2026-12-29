@@ -8,6 +8,9 @@ look like a complete message; also verify transport framing before commit.
 """
 
 
+MAX_RECORD = 4096
+
+
 class _Invalid(ValueError):
     pass
 
@@ -20,8 +23,10 @@ def _check_key(key):
 class _Reader:
     # Cursor over one header/entity. next() consumes a whole field. For a
     # nested message, rewind to start and use the previous pos as its limit.
-    def __init__(self):
-        self.buf = bytearray(4096)
+    def __init__(self, buf):
+        self.buf = buf if buf is not None else bytearray(MAX_RECORD)
+        if len(self.buf) != MAX_RECORD:
+            raise ValueError('wrong record buffer size')
         self.view = memoryview(self.buf)
         self.pos = 0
 
@@ -183,9 +188,9 @@ class Decoder:
     and only for an exact route/trip/date match. Reordered or absent updates
     leave first unknown; no lookahead or unbounded trip table.
     """
-    def __init__(self, emit):
+    def __init__(self, emit, buf=None):
         self.emit = emit
-        self.reader = _Reader()
+        self.reader = _Reader(buf)
         self.timestamp = 0
         self.previous = None
         self.error = None

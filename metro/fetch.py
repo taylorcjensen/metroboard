@@ -5,7 +5,7 @@ import ssl
 import time
 
 from .core import FEEDS
-from .gtfs import Decoder
+from .gtfs import Decoder, MAX_RECORD
 
 HOST = "api-endpoint.mta.info"
 BASE = "/Dataservice/mtagtfsfeeds/nyct-v2%2Fgtfs"
@@ -46,9 +46,19 @@ async def _line(reader):
     return line[:-2]
 
 
-async def _body(reader, decoder, n):
+async def _body(reader, decoder, n, scratch):
     while n:
-        data = await reader.read(min(2048, n))
+        if scratch is None:
+            data = await reader.read(min(2048, n))
+        else:
+            # Never consume the CRLF or next chunk header. A nonblocking
+            # MicroPython TLS stream can still report would-block after poll.
+            view = scratch if n >= len(scratch) else scratch[:n]
+            used = await reader.readinto(view)
+            if used is None:
+                await asyncio.sleep(0)
+                continue
+            data = view[:used]
         if not data:
             raise ValueError("truncated body")
         decoder.feed(data)
@@ -58,7 +68,9 @@ async def _body(reader, decoder, n):
         await asyncio.sleep(0)  # even on a fully buffered socket
 
 
-async def response(reader, decoder):
+async def response(reader, decoder, scratch=None):
+    if not hasattr(reader, "readinto"):
+        scratch = None
     status = (await _line(reader)).split()
     if len(status) < 2 or status[1] != b"200":
         raise ValueError("HTTP status")
@@ -93,18 +105,18 @@ async def response(reader, decoder):
                 if await _line(reader):
                     raise ValueError("unexpected trailers")
                 break
-            await _body(reader, decoder, size)
+            await _body(reader, decoder, size, scratch)
             if await _line(reader):
                 raise ValueError("bad chunk delimiter")
             total += size
     elif not chunked and length and 0 < length <= _LIMIT:
-        await _body(reader, decoder, length)
+        await _body(reader, decoder, length, scratch)
     else:
         raise ValueError("unframed body")
     return decoder.finish()
 
 
-async def fetch(board, name, context, host=HOST):
+async def fetch(board, name, context, host=HOST, buffers=None):
     if name not in FEEDS:
         raise ValueError("unknown feed")
     if not board.control.values["power"]:
@@ -122,7 +134,8 @@ async def fetch(board, name, context, host=HOST):
         sent = _ms()
         board.receiving = True
         stage = board.stage()
-        stamp = await response(reader, Decoder(stage.emit))
+        record, scratch = buffers or (None, None)
+        stamp = await response(reader, Decoder(stage.emit, record), scratch)
         board.commit(name, stage, stamp, unix())
         return _elapsed(sent)
     finally:
@@ -134,6 +147,10 @@ async def fetch(board, name, context, host=HOST):
 async def poll(board, context, host=HOST, online=None, once=False):
     """Space GETs globally. Count successful downloads toward the interval."""
     board.live = True
+    # One request at a time. Reserve contiguous blocks once, before TLS and
+    # the live snapshots fragment the C3 heap. Never reuse parser state.
+    gc.collect()
+    buffers = (bytearray(MAX_RECORD), memoryview(bytearray(2048)))
     interval = {"Fast": 1250, "Standard": 2500, "Slow": 5000}
     while True:
         for name in FEEDS:
@@ -147,7 +164,7 @@ async def poll(board, context, host=HOST, online=None, once=False):
             gc.collect()
             spent = 0
             try:
-                spent = await asyncio.wait_for(fetch(board, name, context, host), 18) or 0
+                spent = await asyncio.wait_for(fetch(board, name, context, host, buffers), 18) or 0
             except Exception as exc:
                 # Do not store exception objects: they can retain a TLS socket.
                 board.errors[name] = type(exc).__name__

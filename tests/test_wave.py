@@ -123,7 +123,7 @@ class PowerAndDiscovery(unittest.IsolatedAsyncioTestCase):
         b = Board(small())
         b.control.change("power", False)
         issued = asyncio.Event()
-        async def request(board, name, ctx, host):
+        async def request(board, name, ctx, host, buffers):
             issued.set()
         with patch.object(fetch, "fetch", AsyncMock(side_effect=request)) as operation:
             task = asyncio.create_task(fetch.poll(b, None))
@@ -142,11 +142,14 @@ class PowerAndDiscovery(unittest.IsolatedAsyncioTestCase):
     async def test_interval_counts_transfer_time_only_after_success(self):
         b = Board(small())
         with patch.object(fetch, "FEEDS", ("irt", "l", "si")), \
-                patch.object(fetch, "fetch", AsyncMock(side_effect=[1000, 2800, OSError()])), \
+                patch.object(fetch, "fetch", AsyncMock(side_effect=[1000, 2800, OSError()])) as get, \
                 patch.object(fetch.asyncio, "sleep", AsyncMock()) as sleep:
             await fetch.poll(b, None, once=True)
         self.assertEqual([c.args[0] for c in sleep.await_args_list], [0.25, 0.001, 1.25])
         self.assertEqual(b.errors, {"si": "OSError"})
+        pools = [call.args[-1] for call in get.await_args_list]
+        self.assertTrue(all(pool is pools[0] for pool in pools))
+        self.assertEqual([len(part) for part in pools[0]], [4096, 2048])
 
     async def test_no_get_even_if_power_changes_during_handshake(self):
         b = Board(small())
