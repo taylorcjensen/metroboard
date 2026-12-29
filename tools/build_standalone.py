@@ -34,14 +34,16 @@ def compile_files(cross):
     files = {"main.py": (ROOT / "device/standalone.py").read_bytes(),
              "boot.py": b"# NYC display. Boot logic is in main.py.\n"}
     with tempfile.TemporaryDirectory() as tmp:
-        for module in MODULES:
+        for module in MODULES + ("c3",):
             source = "metro/" + module + ".py"
             dest = Path(tmp) / (module + ".mpy")
-            subprocess.run([cross, "-msmall-int-bits=31", "-s", source,
+            target = ["-march=rv32imc"] if module == "c3" else []
+            subprocess.run([cross, *target, "-msmall-int-bits=31", "-s", source,
                             "-o", dest, ROOT / source], check=True)
             module_data = dest.read_bytes()
-            if module_data[:4] != b"M\x06\x00\x1f":
-                raise SystemExit("Not portable 31-bit bytecode: " + module)
+            header = b"M\x06\x2f\x1f" if target else b"M\x06\x00\x1f"
+            if module_data[:4] != header:
+                raise SystemExit("Wrong MicroPython version or architecture: " + module)
             files["metro/" + dest.name] = module_data
     return files
 

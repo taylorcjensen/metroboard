@@ -76,6 +76,7 @@ async def network_tasks(board, config):
     ready = False
     feed_task = mqtt_task = None
     synced = 0
+    retry = 4
     while True:
         if not wlan.isconnected():
             ready = False
@@ -98,8 +99,10 @@ async def network_tasks(board, config):
                 ntptime.settime()
                 synced = unix()
                 ready = True
+                retry = 4
             except (OSError, ValueError, OverflowError):
-                await asyncio.sleep(30)
+                await asyncio.sleep(retry)
+                retry = min(60, retry * 2)
                 continue
         if not feed_task:
             feed_task = asyncio.create_task(poll(board, context,
@@ -126,18 +129,38 @@ async def frames(board, panel, watchdog, configured):
         duration = time.ticks_diff(time.ticks_ms(), start)
         peak = max(peak, duration)
         count += 1
-        if time.ticks_diff(start, log) >= 30000:
+        if time.ticks_diff(start, log) >= 15000:
             print("NYC: feeds frames max-work-ms max-gap-ms free", len(board.active),
                   count, peak, gap, gc.mem_free())
+            # Post-write counts only. No credentials, coordinates or trip IDs.
+            if board.active and board.control.values["power"]:
+                oldest = min(board.feeds[n].stamp for n in board.active)
+                lit = 0
+                buf = panel.strip.buf
+                for j in range(0, PIXELS * 3, 3):
+                    if buf[j] or buf[j + 1] or buf[j + 2]:
+                        lit += 1
+                print("NYC: front-age", lit, unix() - oldest)
             if board.errors:
                 print("NYC: feed errors", board.errors)
             log, peak, gap, count = start, 0, 0, 0
-        target = 40 if board.control.values["power"] else 70
+        # A physical strip write masks interrupts. Give TCP time between
+        # frames while decoding a feed, without stopping the animation.
+        target = 82 if board.receiving else 50 if board.control.values["power"] else 70
         await asyncio.sleep_ms(max(1, target - duration))
 
 
 async def run():
     import machine
+    import sys
+    if sys.platform == "esp32":
+        try:
+            from . import lights, c3
+            lights._c3 = c3
+            print("NYC: accelerated 1")
+        except (ImportError, ValueError):
+            # Other MicroPython builds may not accept RV32IMC bytecode.
+            print("NYC: accelerated 0")
     from neopixel import NeoPixel
     Pin = machine.Pin
     pins = [Pin(i, Pin.IN, Pin.PULL_UP) for i in PINS]
@@ -148,6 +171,7 @@ async def run():
         raise ValueError("wrong panel")
     board = Board(atlas)
     config = _read("local.json", {})
+    board.live = bool(config)
     restore(board.control, config)
     if not config:
         # The credential-free test image never joins Wi-Fi or fakes live trains.

@@ -27,6 +27,18 @@ def trust(root=None):
     return context
 
 
+def _ms():
+    if hasattr(time, "ticks_ms"):
+        return time.ticks_ms()
+    return int(time.monotonic() * 1000)
+
+
+def _elapsed(start):
+    if hasattr(time, "ticks_diff"):
+        return time.ticks_diff(_ms(), start)
+    return _ms() - start
+
+
 async def _line(reader):
     line = await reader.readline()
     if not line.endswith(b"\r\n") or len(line) > 2048:
@@ -36,7 +48,7 @@ async def _line(reader):
 
 async def _body(reader, decoder, n):
     while n:
-        data = await reader.read(min(768, n))
+        data = await reader.read(min(2048, n))
         if not data:
             raise ValueError("truncated body")
         decoder.feed(data)
@@ -107,16 +119,22 @@ async def fetch(board, name, context, host=HOST):
         writer.write(("GET " + path + " HTTP/1.1\r\nHost: " + host +
                       "\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n").encode())
         await writer.drain()
+        sent = _ms()
+        board.receiving = True
         stage = board.stage()
         stamp = await response(reader, Decoder(stage.emit))
         board.commit(name, stage, stamp, unix())
+        return _elapsed(sent)
     finally:
+        board.receiving = False
         writer.close()
         await writer.wait_closed()
 
 
 async def poll(board, context, host=HOST, online=None, once=False):
-    """One transfer at a time. Enforce a global quiet period even after errors."""
+    """Space GETs globally. Count successful downloads toward the interval."""
+    board.live = True
+    interval = {"Fast": 1250, "Standard": 2500, "Slow": 5000}
     while True:
         for name in FEEDS:
             while not board.control.values["power"] or (online and not online()):
@@ -127,12 +145,14 @@ async def poll(board, context, host=HOST, online=None, once=False):
                 else:
                     await asyncio.sleep(1)
             gc.collect()
+            spent = 0
             try:
-                await asyncio.wait_for(fetch(board, name, context, host), 18)
+                spent = await asyncio.wait_for(fetch(board, name, context, host), 18) or 0
             except Exception as exc:
                 # Do not store exception objects: they can retain a TLS socket.
                 board.errors[name] = type(exc).__name__
-            delay = {"Fast": 1.25, "Standard": 2.5, "Slow": 5}
-            await asyncio.sleep(delay[board.control.values["cadence"]])
+            # After errors, wait the whole interval. Never burst to catch up.
+            remaining = interval[board.control.values["cadence"]] - spent
+            await asyncio.sleep(max(1, remaining) / 1000)
         if once:
             return

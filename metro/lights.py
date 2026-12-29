@@ -12,9 +12,11 @@ DURATIONS = {"Home": 4800, "Express": 5600, "Ripple": 5200}
 _GROUPS = ("1 2 3", "4 5 6 6X", "7 7X", "A C E", "B D F FX M", "G",
            "J Z", "L", "N Q R W", "S GS FS H", "SI SIR")
 _WARM = (255, 155, 76)
+_c3 = None
 _COLORS = ((255, 8, 4), (0, 195, 60), (196, 12, 203), (0, 62, 255),
            (255, 62, 0), (125, 230, 12), (150, 48, 9), (154, 180, 194),
            (255, 182, 0), (110, 110, 110), (0, 119, 244), _WARM)
+_RGB = bytes(c for rgb in _COLORS for c in rgb)
 PALETTE = {route: i for i, group in enumerate(_GROUPS) for route in group.split()}
 _BITS = {route: 1 << (2 * i) for route, i in PALETTE.items()}
 # Keep even the gray and brown branches visible on a current-limited panel.
@@ -68,6 +70,7 @@ class Renderer:
         self.source = bytearray(3 * n)
         self.wanted = array('I', bytearray(4 * n))
         self.turns = [b''] * n
+        self.single = bytearray(b'\xff' * n) if _c3 else None
         self.phase = array('H', bytearray(2 * n))
         self.fade = array('H', bytearray(2 * n))
         self.dipping = bytearray(n)
@@ -109,6 +112,8 @@ class Renderer:
             if old == new:
                 continue
             self.turns[i] = new
+            if self.single is not None:
+                self.single[i] = new[0] if len(new) == 1 else 255
             # Pure motion changes leave the clock and in-flight dip intact.
             if len(old) == len(new) and all((a >> 1) == (b >> 1) for a, b in zip(old, new)):
                 continue
@@ -126,9 +131,13 @@ class Renderer:
         if self.style is None or white != self.style[0] or solid != self.style[1]:
             self._index(white, solid)
         buf, src = self.train, self.source
+        fast = self.single is not None
+        if fast:
+            _c3.singles(self, _RGB, _WAVE, dt)
+        fades = self.fade
         for i, turns in enumerate(self.turns):
-            fade = self.fade[i]
-            if not turns and not fade:
+            fade = fades[i]
+            if not fade and (not turns or (fast and len(turns) == 1)):
                 continue
             j = i * 3
             # New turns enter at peak; don't charge the previous frame's
@@ -336,6 +345,9 @@ class Renderer:
                 for k in range(256):
                     lut[k] = (k * brightness + 127) // 255
                 self.brightness = brightness
-            for k in range(len(buf)):
-                buf[k] = lut[buf[k]]
+            if _c3:
+                _c3.dim(buf, lut)
+            else:
+                for k in range(len(buf)):
+                    buf[k] = lut[buf[k]]
         return buf

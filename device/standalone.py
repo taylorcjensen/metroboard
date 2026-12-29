@@ -20,6 +20,53 @@ def recovery():
         pass
 
 
+def load():
+    import sys
+    if sys.platform != "esp32":
+        from metro.runtime import run
+        return run
+
+    import esp32
+    # The RMT bitstream driver needs a fresh native allocation per frame.
+    # On the C3 it can stall with a live TLS socket. Drive GPIO 0 directly.
+    esp32.RMT.bitstream_channel(None)
+    if machine.freq() != 160000000:
+        machine.freq(160000000)
+    if "local.json" not in os.listdir():
+        from metro.runtime import run
+        return run
+
+    import network
+    import socket
+    import ssl
+    station = network.WLAN(network.WLAN.IF_STA)
+    station.active(True)
+    station.config(pm=network.WLAN.PM_NONE)
+
+    # MicroPython 1.25 doubles its GC heap on demand. Force the first split
+    # while two native TLS buffers are reserved so Wi-Fi can still receive
+    # full packets later. Neither socket connects or sends a request.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    reserved = []
+    try:
+        for _ in range(2):
+            sock = socket.socket()
+            try:
+                reserved.append(context.wrap_socket(sock, server_hostname="api-endpoint.mta.info",
+                                                    do_handshake_on_connect=False))
+            except Exception:
+                sock.close()
+                raise
+        pad = bytearray(26000)
+        import asyncio
+        from metro.runtime import run
+        del pad
+        return run
+    finally:
+        for stream in reserved:
+            stream.close()
+
+
 def start():
     Pin = machine.Pin
     held = all(not Pin(i, Pin.IN, Pin.PULL_UP).value() for i in (3, 1, 4, 5, 6))
@@ -27,8 +74,10 @@ def start():
         recovery()
         return
     try:
+        run = load()
         import asyncio
-        from metro.runtime import run
+        import gc
+        gc.collect()
         asyncio.run(run())
     except Exception as exc:
         # Do not print untrusted payloads or configuration values.

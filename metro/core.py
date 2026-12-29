@@ -107,13 +107,23 @@ class Control:
         if not self.wave or self.wave.origin != origin:
             self.wave = Wave(self.atlas, origin)
 
-    def advance(self, ms):
+    def advance(self, ms, waiting=False):
         effect = self.values["effect"]
         if self.start is None:
             if effect == WAVE:
                 self._launch()
             self.start = ms
+            self._hold = 0
+            self._wait = waiting and effect == WAVE and self.resume == NORMAL
         elapsed = (ms - self.start) & TICK_MASK
+        if effect == WAVE:
+            # Hold the completed map, not a blank train display, during a
+            # cold fetch. Never restart the hold during the dissolve.
+            if not waiting:
+                self._wait = False
+            if self._wait and elapsed >= self.wave.full:
+                self._hold = min(15000, elapsed - self.wave.full + 1)
+            elapsed -= self._hold
         duration = self.wave.duration if effect == WAVE else DURATIONS.get(effect)
         if duration and elapsed >= duration:
             self.change("effect", self.resume if effect == WAVE else NORMAL)
@@ -198,6 +208,8 @@ class Board:
         self.inspect = inspect
         self.control = Control(atlas)
         self.renderer = Renderer(atlas.xy, atlas.paths)
+        self.live = False
+        self.receiving = False
         self.feeds = {}
         self.errors = {}
         self.dirty = True
@@ -239,7 +251,7 @@ class Board:
         control = self.control
         if not control.values["power"]:
             return self.renderer.blank()
-        elapsed = control.advance(ms)
         self.refresh(unix)
+        elapsed = control.advance(ms, self.live and not self.active)
         return self.renderer.draw(ms & TICK_MASK, control.values, elapsed, floor,
                                   control.wave, control.resume)

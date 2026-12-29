@@ -128,6 +128,11 @@ class _Reader:
                 trip = self.trip(self.pos)
             elif key == 18 and first is None:
                 first = self.first_stop(self.pos)
+            # The rest of this length-delimited TripUpdate is opaque once
+            # we have both fields. Skip the often very long stop history.
+            if trip and first is not None:
+                self.pos = end
+                break
         if trip and first:
             return trip, first
 

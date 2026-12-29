@@ -90,6 +90,25 @@ class Launch(unittest.TestCase):
         self.assertEqual(c.saved()["origin"], "Random")
         self.assertNotIn("effect", c.saved())
 
+    def test_live_wave_waits_for_first_feed_but_times_out(self):
+        b = Board(small())
+        b.live = True
+        b.draw(0, 100)
+        w = b.control.wave
+        self.assertTrue(any(b.draw(w.duration, 100)))
+        self.assertEqual(b.control.values["effect"], WAVE)
+        stage = b.stage()
+        stage.emit("3", "301S", 1, "test", "", 100, 2, 0)
+        b.commit("irt", stage, 100, 100)
+        self.assertTrue(any(b.draw(w.duration + 60, 100)))
+        self.assertTrue(any(b.draw(w.duration + 1000, 101)))
+        self.assertEqual(b.control.values["effect"], NORMAL)
+        b.control.change("power", False)
+        b.control.change("power", True)
+        b.draw(30000, 200)
+        self.assertFalse(any(b.draw(30000 + w.duration + 15000, 225)))
+        self.assertEqual(b.control.values["effect"], NORMAL)
+
     def test_dark_once(self):
         strip = Mock(buf=bytearray([15]) * (3 * (PIXELS + INDICATORS)))
         p = Panel(strip, [None] * 5)
@@ -119,6 +138,15 @@ class PowerAndDiscovery(unittest.IsolatedAsyncioTestCase):
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await task
+
+    async def test_interval_counts_transfer_time_only_after_success(self):
+        b = Board(small())
+        with patch.object(fetch, "FEEDS", ("irt", "l", "si")), \
+                patch.object(fetch, "fetch", AsyncMock(side_effect=[1000, 2800, OSError()])), \
+                patch.object(fetch.asyncio, "sleep", AsyncMock()) as sleep:
+            await fetch.poll(b, None, once=True)
+        self.assertEqual([c.args[0] for c in sleep.await_args_list], [0.25, 0.001, 1.25])
+        self.assertEqual(b.errors, {"si": "OSError"})
 
     async def test_no_get_even_if_power_changes_during_handshake(self):
         b = Board(small())

@@ -2,7 +2,7 @@
 
 The simulator and the ESP32-C3 application use the same MTA decoder, station lookup, train filters, animation clock and RGB renderer. The device does not need the simulator, Home Assistant or the Design Rules application. The simulator does not control a physical board.
 
-**Hardware status:** The application filesystem has run on the Unix port of MicroPython with simulated hardware. It has not run on a physical ESP32-C3. The build tool does not flash a board. This is a replacement filesystem, not a Peak Hold update.
+**Hardware status:** On a production NYC ESP32-C3 running MicroPython 1.25.0, USB diagnostics confirmed all eight live feeds and changing frames after LED writes. This checks the output buffer, not the light from each LED. The trial used Wi-Fi without MQTT. The build tool does not flash a board. This is a replacement filesystem, not a Peak Hold update.
 
 ## Try the simulator
 
@@ -37,7 +37,7 @@ Use `--port` to select another port. Use `--atlas` to select another calibration
 
 **Startup station** defaults to Harlem–148 St on the 3 (`301`). Select any station, or choose **Random station on each start** to pick a different station on each launch. To distinguish stations that share an LED, search by station name or parent stop ID and select **Start at** for the exact stop. For example, Court Sq on the G (`G22`) and the 7 (`719`) share a light but have different connections. The startup station is independent of **Home**.
 
-- On startup and wake, the first LED lights alone. The wave follows directed service patterns and branches at permitted transfers. After the last station lights, the colors fade into the train display or the loop that was active before power-off.
+- On startup and wake, the first LED lights alone. The wave follows directed service patterns and branches at permitted transfers. After the last station lights, the colors fade into the train display or the loop that was active before power-off. If no live feed is ready, the completed map can hold for up to 15 seconds before the fade to trains.
 - Select **Play wave** to replay from the current origin. Manual playback returns to trains. Selecting another effect interrupts the wave immediately.
 - Use `--origin` with the simulator or image builder. Supply a three-character parent stop ID or `Random`. The device saves later changes to its display preferences.
 
@@ -56,7 +56,7 @@ The board computes the order locally. It uses the static service patterns and ex
 
 When **Power** is off, the board clears the LEDs once and stops making MTA requests. A request already sent can finish. The controls and optional MQTT connection stay available. When you turn the display back on, polling resumes during the startup wave. The simulator follows the same rules. Closing a browser tab does not turn off the server.
 
-The application reads [MTA subway GTFS-Realtime v2 feeds](https://api.mta.info/), including Staten Island Railway. It makes one HTTPS request at a time. The quiet period after each request is 1.25 seconds for Fast, 2.5 seconds for Standard and 5 seconds for Slow. These are application settings, not an MTA quota. Do not run multiple live pollers for the same display.
+The application reads [MTA subway GTFS-Realtime v2 feeds](https://api.mta.info/), including Staten Island Railway. It makes one HTTPS request at a time. The minimum interval between requests is 1.25 seconds for Fast, 2.5 seconds for Standard and 5 seconds for Slow. Successful response time counts toward that interval. After an error the poller waits the full interval. Slower settings can leave some feeds past the freshness limit on the ESP32-C3. These are application settings, not an MTA quota. Do not run multiple live pollers for the same display.
 
 Each complete feed replaces its own snapshot. A failed transfer does not erase another feed or publish a partial snapshot. The decoder rejects headers or entities larger than 4096 bytes and responses larger than 2097152 bytes. The display excludes snapshots more than 60 seconds old. The simulator shows a warning. The physical display uses an amber rear indicator for incomplete coverage.
 
@@ -84,7 +84,7 @@ For replay, put `irt.pb`, `ace.pb`, `bdfm.pb`, `g.pb`, `jz.pb`, `nqrw.pb`, `l.pb
 
 ## Build an application filesystem
 
-Use [MicroPython v1.25.0](https://github.com/micropython/micropython/tree/v1.25.0/mpy-cross) `mpy-cross` and `littlefs-python==0.19.2`. Python's default certificate store must contain Amazon Root CA 1. The builder checks the root fingerprint, compiles portable 31-bit bytecode, mounts a second copy of the filesystem and reads back each file.
+Use [MicroPython v1.25.0](https://github.com/micropython/micropython/tree/v1.25.0/mpy-cross) `mpy-cross` and `littlefs-python==0.19.2`. Python's default certificate store must contain Amazon Root CA 1. The builder checks the root fingerprint and compiles 31-bit MicroPython modules. Only `metro/c3.py` targets RV32IMC. Its native loops handle single train pulses, brightness and GRB output. The simulator uses the portable rendering path. The builder mounts a second copy of the filesystem and reads back each file.
 
 For an offline check, run:
 
@@ -108,7 +108,9 @@ The tool prompts for Wi-Fi credentials and an optional MQTT broker. Leave the br
 
 The target is the production NYC panel with a GRB strip on GPIO 0, 464 front LEDs and 13 rear indicators. The active-low buttons, from top to bottom, control color (GPIO 3), brightness (1), motion (4), feed cadence (5) and direction (6). When the display is off, the first press wakes it. A press shows the current settings on the rear indicators. The device saves display preferences after changes stop. It does not save an active effect.
 
-The device synchronizes its clock before it starts verified HTTPS. DNS and clock synchronization can briefly block MicroPython. The hardware output limits channel values and total front-panel PWM. These limits are not electrical measurements. Verify brightness, current, frame gaps and available memory on the actual panel before unattended use.
+On a provisioned board, startup reserves and releases two unconnected TLS buffers to leave room for Wi-Fi as the MicroPython heap grows. The C3 uses timed GPIO output instead of allocating an RMT driver for each frame. The device synchronizes its clock before it starts verified HTTPS. DNS and clock synchronization can briefly block MicroPython. The hardware output limits channel values and total front-panel PWM. These limits are not electrical measurements. Verify brightness, current, frame gaps and available memory on the actual panel before unattended use.
+
+On USB, `NYC: accelerated 1` confirms the C3 module loaded. The first number in `NYC: feeds frames max-work-ms max-gap-ms free` is the count of fresh feeds. `NYC: front-age` reports the number of nonblack front LEDs in the strip buffer and the age of the oldest active feed in seconds. A failed refresh leaves the last good snapshot in place until it expires. The error clears after the next successful refresh of that feed.
 
 **Only on the standalone image**, all five buttons held at startup, a watchdog reset or a `nyc.failed` marker selects recovery. Recovery skips the application and attempts to light a red rear indicator. It clears the marker for the next boot. If a normal power cycle does not resolve the fault, use independent USB recovery with the verified backup. Do not apply this button procedure to vendor firmware.
 

@@ -1,4 +1,5 @@
 """Hardware boundary for the production NYC panel; no networking here."""
+from . import lights
 from .core import OPTIONS, TICK_MASK
 
 PIXELS = 464
@@ -78,10 +79,13 @@ class Panel:
                 lut[k] = k * scale // (255 * 256)
             self.scale = scale
         buf = self.strip.buf
-        for j in range(0, len(frame), 3):
-            buf[j] = lut[frame[j + 1]]
-            buf[j + 1] = lut[frame[j]]
-            buf[j + 2] = lut[frame[j + 2]]
+        if lights._c3:
+            lights._c3.grb(frame, buf, lut)
+        else:
+            for j in range(0, len(frame), 3):
+                buf[j] = lut[frame[j + 1]]
+                buf[j + 1] = lut[frame[j]]
+                buf[j + 2] = lut[frame[j + 2]]
         for j in range(len(frame), len(buf)):
             buf[j] = 0
         if self.preview is not None and (now - self.preview) & TICK_MASK < 5000:

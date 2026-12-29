@@ -4,7 +4,7 @@
 
 Two independent options for the NYC Metroboard:
 
-- **[Standalone NYC](STANDALONE.md)** uses MTA feeds, a private station calibration and the same renderer in the browser simulator and on MicroPython. It includes optional Home Assistant controls over MQTT. The application image replaces the board filesystem. It has not been tested on the physical ESP32-C3.
+- **[Standalone NYC](STANDALONE.md)** uses MTA feeds, a private station calibration and the same renderer in the browser simulator and on MicroPython. It includes optional Home Assistant controls over MQTT. The application image replaces the board filesystem. On a production NYC ESP32-C3, the standalone app received all eight feeds and wrote live frames to the LED strip. MQTT is optional and was not enabled in that trial.
 - **Peak Hold** changes the train animation in the original application. It keeps the original data source and requires the files described below.
 
 Neither build tool connects to the board or writes to flash. Do not combine the two builds.
