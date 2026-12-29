@@ -4,10 +4,10 @@ import runpy
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from metro import lights
-from metro.core import Board, OPTIONS, ROUTES
+from metro.core import Board, OPTIONS, ROUTES, TICK_MASK
 from metro.panel import Panel, PIXELS, INDICATORS
 
 
@@ -35,6 +35,39 @@ class Output(unittest.TestCase):
         self.assertFalse(room(4000, 4000))
         self.assertFalse(room(10000, 2000))
         self.assertTrue(room(10000, 5600))
+
+    def test_skip_equal_pwm_but_refresh_status_preview_and_wake(self):
+        class Strip(SimpleNamespace):
+            def __setitem__(self, led, rgb):
+                self.buf[led * 3:led * 3 + 3] = bytes((rgb[1], rgb[0], rgb[2]))
+
+        strip = Strip(buf=bytearray((PIXELS + INDICATORS) * 3), write=Mock())
+        p = Panel(strip, [None] * 5)
+        cfg = dict(power=True, brightness=180, color="Line colors", motion="Pulse",
+                   cadence="Fast", direction="Both")
+        frame = bytearray(PIXELS * 3)
+        with patch.object(lights, "_c3", kernels()):
+            self.assertTrue(p.show(frame, cfg, TICK_MASK - 100))
+            frame[0] = 1  # RGB changed but still below a hardware PWM count
+            self.assertFalse(p.show(frame, cfg, 10))
+            strip.write.assert_called_once()
+            self.assertTrue(p.show(frame, cfg, 900))  # periodic refresh
+            frame[-1] = 255
+            self.assertTrue(p.show(frame, cfg, 950))
+            self.assertTrue(p.show(frame, cfg, 960, 1))
+            self.assertTrue(any(strip.buf[len(frame):]))
+            self.assertTrue(p.show(frame, cfg, 970))
+            self.assertFalse(any(strip.buf[len(frame):]))
+            p.preview = 1000
+            self.assertTrue(p.show(frame, cfg, 5999))
+            self.assertTrue(any(strip.buf[len(frame):]))
+            self.assertTrue(p.show(frame, cfg, 6000))
+            self.assertFalse(any(strip.buf[len(frame):]))
+            cfg["power"] = False
+            self.assertTrue(p.show(frame, cfg, 6010))
+            self.assertFalse(p.show(frame, cfg, 6020))
+            cfg["power"] = True
+            self.assertTrue(p.show(bytes(len(frame)), cfg, 6030))
 
     def test_first_pixel_follows_white_and_blackout(self):
         strip = SimpleNamespace(buf=bytearray((PIXELS + INDICATORS) * 3), write=lambda: None)

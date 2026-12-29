@@ -68,12 +68,13 @@ async def _body(reader, decoder, n, scratch):
         await asyncio.sleep(0)  # even on a fully buffered socket
 
 
-async def response(reader, decoder, scratch=None):
+async def response(reader, decoder, scratch=None, link=None):
     if not hasattr(reader, "readinto"):
         scratch = None
     status = (await _line(reader)).split()
     if len(status) < 2 or status[1] != b"200":
         raise ValueError("HTTP status")
+    reusable = status[0] == b"HTTP/1.1"
     length = None
     chunked = False
     for _ in range(64):
@@ -82,9 +83,13 @@ async def response(reader, decoder, scratch=None):
             break
         key, value = line.split(b":", 1)
         key, value = key.lower(), value.strip().lower()
+        if key == b"connection":
+            for token in value.split(b","):
+                if token.strip() == b"close":
+                    reusable = False
         if key == b"content-length":
-            if length is not None:
-                raise ValueError("duplicate length")
+            if length is not None or not value.isdigit():
+                raise ValueError("invalid length")
             length = int(value)
         if key == b"transfer-encoding":
             if value != b"chunked" or chunked:
@@ -113,35 +118,79 @@ async def response(reader, decoder, scratch=None):
         await _body(reader, decoder, length, scratch)
     else:
         raise ValueError("unframed body")
-    return decoder.finish()
+    stamp = decoder.finish()
+    if link is not None:
+        link.reusable = reusable
+    return stamp
 
 
-async def fetch(board, name, context, host=HOST, buffers=None):
+class _Link:
+    """One poller per link. No pipelining or cross-host connection pool."""
+    def __init__(self):
+        self.reader = self.writer = None
+        self.opens = self.gets = 0
+
+    async def close(self):
+        writer = self.writer
+        if writer is not None:
+            self.reader = self.writer = None
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except OSError:
+                pass  # the peer may have already closed the idle socket
+
+
+async def release_for_strip(board):
+    # The strip can need native RAM while poll sleeps between GETs. Return
+    # idle TLS buffers immediately without waking poll or cutting a response
+    # short. An in-flight request checks release_tls before keeping its link.
+    board.release_tls = True
+    if board.idle_link is not None:
+        await board.idle_link.close()
+
+
+async def fetch(board, name, context, host=HOST, buffers=None, link=None):
     if name not in FEEDS:
         raise ValueError("unknown feed")
     if not board.control.values["power"]:
         return
     path = BASE + ("" if name == "irt" else "-" + name)
-    reader, writer = await asyncio.open_connection(host, 443, ssl=context, server_hostname=host)
+    single = link is None
+    if single:
+        link = _Link()
+    keep = False
     try:
+        if link.writer is None:
+            board.release_tls = False
+            link.reader, link.writer = await asyncio.open_connection(
+                host, 443, ssl=context, server_hostname=host)
+            link.opens += 1
+        reader, writer = link.reader, link.writer
         # Power can change during DNS, TCP or TLS setup. Do not issue a GET
         # in that case. A GET already sent may finish its bounded response.
         if not board.control.values["power"]:
             return
+        policy = "close" if single or name == FEEDS[-1] else "keep-alive"
         writer.write(("GET " + path + " HTTP/1.1\r\nHost: " + host +
-                      "\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n").encode())
+                      "\r\nAccept-Encoding: identity\r\nConnection: " + policy + "\r\n\r\n").encode())
+        link.gets += 1
         await writer.drain()
         sent = _ms()
         board.receiving = True
         stage = board.stage()
         record, scratch = buffers or (None, None)
-        stamp = await response(reader, Decoder(stage.emit, record), scratch)
+        stamp = await response(reader, Decoder(stage.emit, record), scratch, link)
         board.commit(name, stage, stamp, unix())
+        # A timeout, cancellation, invalid body or failed commit must discard
+        # the stream. Never retry a possibly sent GET inside its interval.
+        keep = (policy == "keep-alive" and link.reusable and
+                board.control.values["power"] and not board.release_tls)
         return _elapsed(sent)
     finally:
         board.receiving = False
-        writer.close()
-        await writer.wait_closed()
+        if not keep:
+            await link.close()
 
 
 async def poll(board, context, host=HOST, online=None, once=False):
@@ -153,23 +202,39 @@ async def poll(board, context, host=HOST, online=None, once=False):
     buffers = (bytearray(MAX_RECORD), memoryview(bytearray(2048)))
     interval = {"Fast": 1250, "Standard": 2500, "Slow": 5000}
     while True:
-        for name in FEEDS:
-            while not board.control.values["power"] or (online and not online()):
-                if not board.control.values["power"]:
-                    if once:
-                        return
-                    await board.control.awake.wait()
-                else:
-                    await asyncio.sleep(1)
-            gc.collect()
-            spent = 0
-            try:
-                spent = await asyncio.wait_for(fetch(board, name, context, host, buffers), 18) or 0
-            except Exception as exc:
-                # Do not store exception objects: they can retain a TLS socket.
-                board.errors[name] = type(exc).__name__
-            # After errors, wait the whole interval. Never burst to catch up.
-            remaining = interval[board.control.values["cadence"]] - spent
-            await asyncio.sleep(max(1, remaining) / 1000)
+        link = _Link()
+        try:
+            for name in FEEDS:
+                while not board.control.values["power"] or (online and not online()):
+                    await link.close()
+                    if not board.control.values["power"]:
+                        if once:
+                            return
+                        await board.control.awake.wait()
+                    else:
+                        await asyncio.sleep(1)
+                if board.release_tls:
+                    await link.close()
+                if link.writer is None:
+                    gc.collect()  # leave room for a new TLS handshake
+                spent = 0
+                try:
+                    request = fetch(board, name, context, host, buffers, link=link)
+                    spent = await asyncio.wait_for(request, 18) or 0
+                except Exception as exc:
+                    # Do not store exception objects: they can retain a TLS socket.
+                    board.errors[name] = type(exc).__name__
+                # After errors, wait the whole interval. Never burst to catch up.
+                remaining = interval[board.control.values["cadence"]] - spent
+                if board.release_tls:
+                    await link.close()
+                board.idle_link = link if link.writer is not None else None
+                try:
+                    await asyncio.sleep(max(1, remaining) / 1000)
+                finally:
+                    board.idle_link = None
+            board.last_sweep = (link.opens, link.gets)
+        finally:
+            await link.close()
         if once:
             return

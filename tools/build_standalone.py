@@ -14,7 +14,7 @@ import tempfile
 from tools.local_atlas import DEFAULT, ROOT, load
 
 MODULES = ("__init__", "atlas", "broker", "core", "fetch", "gtfs", "lights", "panel", "runtime", "wave")
-# Amazon Root CA 1. The device verifies the chain, date and hostname on each GET.
+# Amazon Root CA 1. Verify the chain, date and hostname on each TLS connection.
 CA = "8ecde6884f3d87b1125ba31ac3fcb13d7016de7f57cc904fe1cb97c6ae98196e"
 GEOMETRY = dict(block_size=4096, block_count=512, read_size=32, prog_size=32,
                 cache_size=128, disk_version=0x00020001)

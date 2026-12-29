@@ -90,6 +90,14 @@ class DecoderTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 decode([bad])
 
+    def test_nested_varints_respect_submessage_end(self):
+        # The following entity is valid; it must not supply a missing byte.
+        for invalid in (b'\x08', b'\x80', b'\x0a', b'\x0a\x80', b'\x08' + b'\xff' * 9 + b'\x02'):
+            with self.assertRaises(ValueError):
+                decode([HEADER + message(2, invalid) + vehicle()])
+        extra = message(20, b'x' * 128) + number(22, (1 << 64) - 1)
+        self.assertEqual(decode([HEADER + vehicle(extra)]), decode([HEADER + vehicle()]))
+
     def test_staging_and_callback_failure(self):
         rows = []
         d = Decoder(lambda *row: rows.append(row))

@@ -30,34 +30,53 @@ class _Reader:
         self.view = memoryview(self.buf)
         self.pos = 0
 
-    def varint(self, end):
-        value = 0
-        shift = 0
-        while self.pos < end:
-            b = self.buf[self.pos]
-            self.pos += 1
+    def varint(self, pos, end):
+        # Multi-byte path. Keep the cursor local until the final byte.
+        buf = self.buf
+        value = shift = 0
+        while pos < end:
+            b = buf[pos]
+            pos += 1
             if shift == 63 and b > 1:
                 raise _Invalid('varint overflow')
             value |= (b & 127) << shift
             if b < 128:
+                self.pos = pos
                 return value
             shift += 7
         raise _Invalid('short varint')
 
     def next(self, end):
-        key = self.varint(end)
+        # Callers loop while pos < end. Most tags and lengths in a train
+        # report fit in one byte: avoid two method calls per field on C3.
+        buf, pos = self.buf, self.pos
+        key = buf[pos]
+        if key < 128:
+            pos += 1
+        else:
+            key = self.varint(pos, end)
+            pos = self.pos
         _check_key(key)
         wire = key & 7
-        if wire == 0:
-            self.value = self.varint(end)
-        elif wire == 2:
-            size = self.varint(end)
-            self.start = self.pos
-            self.pos += size
+        if wire == 0 or wire == 2:
+            if pos >= end:
+                raise _Invalid('short varint')
+            value = buf[pos]
+            if value < 128:
+                pos += 1
+            else:
+                value = self.varint(pos, end)
+                pos = self.pos
+            if wire == 0:
+                self.value = value
+            else:
+                self.start = pos
+                pos += value
         else:
-            self.pos += 8 if wire == 1 else 4
-        if self.pos > end:
+            pos += 8 if wire == 1 else 4
+        if pos > end:
             raise _Invalid('field exceeds message')
+        self.pos = pos
         return key
 
     def string(self):

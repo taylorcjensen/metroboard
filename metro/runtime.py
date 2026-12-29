@@ -7,7 +7,7 @@ import time
 
 from .atlas import Atlas
 from .core import Board, FEEDS, TICK_MASK
-from .fetch import poll, trust, unix
+from .fetch import poll, release_for_strip, trust, unix
 from .panel import Panel, PINS, PIXELS, INDICATORS, DIM_FLOOR
 
 
@@ -129,7 +129,7 @@ async def frames(board, panel, watchdog, configured):
     if sys.platform == "esp32":
         import esp32 as esp
         print("NYC: rmt", esp.RMT.bitstream_channel())
-    deferred = 0
+    deferred = held = 0
     log = time.ticks_ms()
     previous = log
     last_write = None
@@ -148,15 +148,18 @@ async def frames(board, panel, watchdog, configured):
         # switch to bit-banging. A deferred blackout retries until written.
         if esp and not (panel.dark and not board.control.values["power"]) and not _room_for_rmt(esp):
             deferred += 1
+            await release_for_strip(board)
             await asyncio.sleep_ms(25)
             continue
         before_show = time.ticks_ms()
-        panel.show(frame, board.control.values, now, status)
+        written = panel.show(frame, board.control.values, now, status)
         done = time.ticks_ms()
         watchdog.feed()
         # Count the full gap between completed writes, including deferrals.
-        # A deliberate blackout is not a stalled animation.
-        if panel.dark:
+        # Neither a deliberate blackout nor holding identical PWM is a stall.
+        if panel.dark or not written:
+            if not panel.dark:
+                held += 1
             last_write = None
         else:
             max_show = max(max_show, time.ticks_diff(done, before_show))
@@ -171,6 +174,11 @@ async def frames(board, panel, watchdog, configured):
                   count, peak, gap, gc.mem_free())
             print("NYC: timing-ms", max_draw, max_show, max_interval)
             max_draw = max_show = max_interval = 0
+            if board.last_sweep:
+                print("NYC: https", *board.last_sweep)
+            if held:
+                print("NYC: held", held)
+                held = 0
             if deferred:
                 print("NYC: deferred", deferred)
                 deferred = 0

@@ -15,17 +15,40 @@ def dim(frame, table):
 
 
 @micropython.viper
-def grb(frame, output, table):
+def total(frame) -> int:
+    # Panel power budget is applied to the complete, already dimmed frame.
+    data = ptr8(frame)
+    result = 0
+    for i in range(int(len(frame))):
+        result += data[i]
+    return result
+
+
+@micropython.viper
+def scale_table(table, scale: int):
+    lut = ptr8(table)
+    for k in range(int(len(table))):
+        lut[k] = k * scale // 65280
+
+
+@micropython.viper
+def grb(frame, output, table) -> int:
     buf = ptr8(frame)
     dest = ptr8(output)
     lut = ptr8(table)
     j = 0
     n = int(len(frame))
+    changed = 0
     while j < n:
-        dest[j] = lut[buf[j + 1]]
-        dest[j + 1] = lut[buf[j]]
-        dest[j + 2] = lut[buf[j + 2]]
+        green = lut[buf[j + 1]]
+        red = lut[buf[j]]
+        blue = lut[buf[j + 2]]
+        changed |= (dest[j] ^ green) | (dest[j + 1] ^ red) | (dest[j + 2] ^ blue)
+        dest[j] = green
+        dest[j + 1] = red
+        dest[j + 2] = blue
         j += 3
+    return changed
 
 
 @micropython.viper
@@ -129,8 +152,13 @@ def trains(r, colors, curve, ease, timing, dt: int, resume: int):
     for i in range(int(len(r.masks))):
         mask = int(masks[i])
         fade = fades[i]
-        if not mask and not fade:
-            continue
+        if not fade:
+            if not mask:
+                continue
+            # A stopped single hue at peak already has its exact RGB in
+            # train. Retargets enter with a fade, even on effect exit.
+            if not (mask & (mask - 1)) and not (mask & 0xAAAAAA) and not phases[i] and not dipping[i]:
+                continue
         elapsed = dt
         if fade > fade_ms:
             elapsed = 0
@@ -169,7 +197,14 @@ def trains(r, colors, curve, ease, timing, dt: int, resume: int):
                 while slot:
                     bits &= bits - 1
                     slot -= 1
+            # Skip empty groups of bits on the way to the next turn.
             turn = 0
+            if not (bits & 65535):
+                turn = 16
+            elif not (bits & 255):
+                turn = 8
+            if not ((bits >> turn) & 15):
+                turn += 4
             while not (bits & (1 << turn)):
                 turn += 1
             if (mask & (mask - 1)) == 0:

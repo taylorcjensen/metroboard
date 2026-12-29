@@ -212,6 +212,9 @@ class Board:
         self.renderer = Renderer(atlas.xy, atlas.paths)
         self.live = False
         self.receiving = False
+        self.release_tls = False
+        self.idle_link = None
+        self.last_sweep = None
         self.feeds = {}
         self.errors = {}
         self.dirty = True

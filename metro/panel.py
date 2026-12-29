@@ -26,6 +26,8 @@ class Panel:
             raise ValueError("NYC hardware mismatch")
         self.strip = strip
         self.dark = False
+        self.latched = None
+        self.status = None
         self.pins = pins
         self.sample = 0
         self.held = 0
@@ -69,18 +71,30 @@ class Panel:
                     self.strip.buf[i] = 0
                 self.strip.write()
                 self.dark = True
-            return
+                self.latched = None
+                return True
+            return False
         self.dark = False
-        total = sum(frame)
+        native = lights._c3
+        total = native.total(frame) if native else sum(frame)
         scale = min(CHANNEL * 256, (BUDGET * 255 * 256) // total) if total else 0
         lut = self.lut
         if scale != self.scale:
-            for k in range(256):
-                lut[k] = k * scale // (255 * 256)
+            if native:
+                native.scale_table(lut, scale)
+            else:
+                for k in range(256):
+                    lut[k] = k * scale // (255 * 256)
             self.scale = scale
         buf = self.strip.buf
-        if lights._c3:
-            lights._c3.grb(frame, buf, lut)
+        if native:
+            changed = native.grb(frame, buf, lut)
+            # Compare the final PWM, not the original RGB. A latched strip
+            # needs no RMT transaction until a visible channel changes.
+            # Always refresh rear previews and reassert static frames at 1 s.
+            if (not changed and self.preview is None and status == self.status
+                    and self.latched is not None and (now - self.latched) & TICK_MASK < 1000):
+                return False
         else:
             for j in range(0, len(frame), 3):
                 buf[j] = lut[frame[j + 1]]
@@ -92,10 +106,15 @@ class Panel:
             for i, field in enumerate(_KEYS):
                 index = PIXELS + _BASE[i] + _mode(i, settings[field])
                 self.strip[index] = (8, 5, 2)
-        elif status and settings["power"]:
-            # Rear only: blue setup, amber no complete current set.
-            self.strip[PIXELS] = (0, 2, 9) if status == 1 else (9, 3, 0)
+        else:
+            self.preview = None
+            if status:
+                # Rear only: blue setup, amber no complete current set.
+                self.strip[PIXELS] = (0, 2, 9) if status == 1 else (9, 3, 0)
         self.strip.write()
+        self.latched = now
+        self.status = status
+        return True
 
 
 def _mode(i, value):

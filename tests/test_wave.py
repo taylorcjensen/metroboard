@@ -118,12 +118,103 @@ class Launch(unittest.TestCase):
         self.assertFalse(any(strip.buf))
 
 
+class FeedConnections(unittest.IsolatedAsyncioTestCase):
+    # Empty v2 snapshots with a valid timestamp. Reuse requires consuming
+    # exactly one response, including the final chunk delimiter.
+    body = b"\x0a\x07\x0a\x032.0\x18\x64"
+    fixed = b"Content-Length: 9\r\n\r\n" + body
+    ok = b"HTTP/1.1 200 OK\r\n"
+
+    def peer(self, data):
+        reader = asyncio.StreamReader()
+        reader.feed_data(data)
+        reader.feed_eof()
+        return reader, Mock(drain=AsyncMock(), wait_closed=AsyncMock())
+
+    async def test_one_connection_for_mixed_framing_then_close(self):
+        b = Board(small())
+        chunked = b"Transfer-Encoding: chunked\r\n\r\n9\r\n" + self.body + b"\r\n0\r\n\r\n"
+        peer = self.peer(self.ok + chunked + self.ok + self.fixed)
+        with patch.object(fetch, "FEEDS", ("irt", "si")), \
+                patch.object(asyncio, "open_connection", AsyncMock(return_value=peer)) as dial, \
+                patch.object(asyncio, "sleep", AsyncMock()):
+            await fetch.poll(b, None, once=True)
+        self.assertEqual(b.last_sweep, (1, 2))
+        self.assertEqual(list(b.feeds), ["irt", "si"])
+        self.assertFalse(b.errors)
+        dial.assert_awaited_once()
+        first, last = peer[1].write.call_args_list
+        self.assertIn(b"Connection: keep-alive", first.args[0])
+        self.assertIn(b"Connection: close", last.args[0])
+        peer[1].wait_closed.assert_awaited_once()
+
+    async def test_close_or_incomplete_response_never_reused(self):
+        for response, valid in (
+            (self.ok + b"Connection: keep-alive, Close\r\n" + self.fixed, True),
+            (b"HTTP/1.0 200 OK\r\n" + self.fixed, True),
+            (self.ok + self.fixed[:-1], False),
+        ):
+            b = Board(small())
+            first = self.peer(response)
+            second = self.peer(self.ok + self.fixed)
+            with patch.object(fetch, "FEEDS", ("irt", "si")), \
+                    patch.object(asyncio, "open_connection", AsyncMock(side_effect=[first, second])), \
+                    patch.object(asyncio, "sleep", AsyncMock()):
+                await fetch.poll(b, None, once=True)
+            self.assertEqual(b.last_sweep, (2, 2))
+            self.assertEqual("irt" in b.feeds, valid)
+            self.assertIn("si", b.feeds)
+            for _, writer in (first, second):
+                writer.write.assert_called_once()
+                writer.wait_closed.assert_awaited_once()
+
+    async def test_pressure_during_download_releases_after_complete_body(self):
+        b = Board(small())
+        reader, writer = self.peer(self.ok + self.fixed)
+        original = reader.read
+
+        async def read(size):
+            await fetch.release_for_strip(b)
+            writer.close.assert_not_called()
+            return await original(size)
+
+        reader.read = read
+        link = fetch._Link()
+        with patch.object(asyncio, "open_connection", AsyncMock(return_value=(reader, writer))):
+            await fetch.fetch(b, "irt", None, link=link)
+        self.assertIn("irt", b.feeds)
+        self.assertIsNone(link.writer)
+        writer.wait_closed.assert_awaited_once()
+
+    async def test_release_idle_socket_for_power_or_memory(self):
+        for power in (False, True):
+            b = Board(small())
+            async def pause(delay):
+                if delay and b.idle_link is not None:
+                    if power:
+                        await fetch.release_for_strip(b)
+                        # The driver must not wait for the next scheduled GET.
+                        peers[0][1].wait_closed.assert_awaited_once()
+                    else:
+                        b.control.change("power", False)
+
+            peers = [self.peer(self.ok + self.fixed) for _ in range(2)]
+            with patch.object(fetch, "FEEDS", ("irt", "si")), \
+                    patch.object(asyncio, "open_connection", AsyncMock(side_effect=peers)) as dial, \
+                    patch.object(asyncio, "sleep", AsyncMock(side_effect=pause)):
+                await fetch.poll(b, None, once=True)
+            peers[0][1].wait_closed.assert_awaited_once()
+            self.assertIsNone(b.idle_link)
+            self.assertEqual(dial.await_count, 2 if power else 1)
+            self.assertEqual("si" in b.feeds, power)
+
+
 class PowerAndDiscovery(unittest.IsolatedAsyncioTestCase):
     async def test_park_without_opening_and_resume(self):
         b = Board(small())
         b.control.change("power", False)
         issued = asyncio.Event()
-        async def request(board, name, ctx, host, buffers):
+        async def request(board, name, ctx, host, buffers, link):
             issued.set()
         with patch.object(fetch, "fetch", AsyncMock(side_effect=request)) as operation:
             task = asyncio.create_task(fetch.poll(b, None))
