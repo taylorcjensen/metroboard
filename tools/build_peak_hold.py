@@ -1,5 +1,6 @@
 """Build a private two-file overlay. Do not execute or replace the board files."""
 
+import argparse
 import ast
 import hashlib
 import sys
@@ -33,13 +34,20 @@ def patch(loader):
     return result
 
 
-def build(root):
+def build(root, trace=None):
     if root.is_symlink():
         raise InputError("Use a local firmware/ directory, not a symlink.")
     loader = patch((root / "main.py").read_bytes())
     if not any(peak_hold.compatible(str(root / slot)) for slot in ("updated_app", "base_app")):
         raise InputError("No supported NYC 1.0.0 application in updated_app/ or base_app/.")
-    module = Path(peak_hold.__file__).read_bytes()
+    source = Path(peak_hold.__file__)
+    module = source.read_bytes()
+    if trace is not None:
+        if any(type(n) is not int or not 0 <= n < 464 for n in trace):
+            raise InputError("Trace indices must be NYC LED numbers from 0 to 463.")
+        watch = tuple(sorted(set(trace)))
+        module += b"\n\n" + source.with_name("train_trace.py").read_bytes()
+        module += f"\n_Scene, _Trains = _with_trace(_Scene, _Trains, {watch!r})\n".encode()
     # Keep every build separate from the originals and previous builds.
     out = Path(mkdtemp(prefix="peak-hold-", dir=root))
     (out / "mb_peak_hold.py").write_bytes(module)
@@ -48,8 +56,12 @@ def build(root):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--trace", type=int, nargs="*", metavar="LED",
+                        help="Trace shared LEDs over USB and optionally watch these LEDs too")
+    args = parser.parse_args()
     try:
-        out = build(FIRMWARE)
+        out = build(FIRMWARE, args.trace)
     except InputError as exc:
         sys.exit(str(exc))
     except OSError:

@@ -82,6 +82,14 @@ The serial console prints each of these messages at most once per train loop:
 - `Peak Hold: mixed pulse` — A moving line reached the bottom of its pulse on an LED shared with a stopped line of another color.
 - `Peak Hold: stock fallback` — The modification encountered an error and is handing control back to the original renderer.
 
+### Trace missing colors over USB
+
+For a diagnostic build, run `python3 -m tools.build_peak_hold --trace`. Add space-separated LED indices after `--trace` to watch those LEDs even when only one line is present. Use the indices for your board, not station numbers. The default build does not include this observer.
+
+The trace build reports each accepted snapshot by line group, LED and motion. It samples the strip buffer after successful train writes for shared LEDs and any extra watched LEDs. It also reports the reset cause at startup, frame progress, maximum gap between writes, and available memory. Tracing adds work and can affect timing. It does not change network requests, enable the vendor console, or save logs on the board.
+
+Pipe the serial stream into `python3 -m tools.read_trace` to get JSON lines. Never publish raw serial logs. The decoder ignores unrelated output. Match `input` and `sample` by `seq`. Compare the incoming `expected` mask with the current `shown` mask, then check the sampled `rgb` across an entire turn for each line. The masks can differ briefly while the board applies updates. A missing or partial snapshot gives `expected: null`, not an empty station. A sample describes bytes sent to the strip, not measured light.
+
 ### Check the display behavior locally
 
 This optional check **executes code from your board on your computer**. Use only your own trusted files. Include `firmware/colormaps.json`. Use the Unix port of MicroPython 1.25.0 on macOS or Linux, not standard Python. Replace `OVERLAY` with the directory printed by the build:

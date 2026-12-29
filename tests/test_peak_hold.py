@@ -1,4 +1,7 @@
 import hashlib
+import io
+import time
+from contextlib import redirect_stdout
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,6 +11,7 @@ from unittest.mock import Mock, patch
 from device import peak_hold
 from tools import build_peak_hold as builder
 from tools.prepare_firmware import InputError
+from tools.read_trace import Decoder
 
 
 class BuildTest(unittest.TestCase):
@@ -48,6 +52,14 @@ class BuildTest(unittest.TestCase):
             mod.install.assert_not_called()
             self.assertEqual(launcher["launch"]("base_app"), "running")
             mod.install.assert_called_once_with("base_app")
+
+    def test_trace_is_opt_in(self):
+        normal = builder.build(self.root) / "mb_peak_hold.py"
+        self.assertEqual(normal.read_bytes(), Path(peak_hold.__file__).read_bytes())
+        watched = builder.build(self.root, [1, 1]) / "mb_peak_hold.py"
+        compile(watched.read_bytes(), str(watched), "exec")
+        with self.assertRaises(InputError):
+            builder.build(self.root, [-1])
 
     def test_reject_unknown_or_shadowed_input(self):
         shadow = self.slot / "example.py"
@@ -90,6 +102,69 @@ class SceneTest(unittest.TestCase):
             result.append((self.buf[1], self.buf[0], self.buf[2]))
         self.assertEqual(self.buf[6:], b"aux")
         return result
+
+    def test_trace_tracks_input_and_written_pixels_not_predictions(self):
+        # Use only the project's own files, never local firmware.
+        trace = Path(peak_hold.__file__).with_name("train_trace.py")
+        module = {}
+        exec(Path(peak_hold.__file__).read_bytes() + b"\n" + trace.read_bytes(), module)
+        scene, trains = module["_with_trace"](module["_Scene"], module["_Trains"], (1,))
+        module["_Scene"] = scene
+        self.colors = {"ACE": [0, 0, 80], "BDFM": [120, 20, 0]}
+        self.metro._route_color = self.colors.get
+        self.metro.adopt_trains = lambda data: setattr(self.metro, "latest_trains", data)
+        ctx = SimpleNamespace(lights=SimpleNamespace(metro=self.metro),
+                              realtime=SimpleNamespace(get_transit_mode=lambda: "PULSED"))
+        data = {"ACE": [[0, 0, 1], []], "BDFM": [[], [0]], "v": "private"}
+        written = []
+        self.strip.write.side_effect = lambda: written.append(bytes(self.buf))
+        text = io.StringIO()
+        with patch.object(time, "ticks_ms", return_value=1, create=True), \
+                patch.object(time, "ticks_diff", return_value=0, create=True), redirect_stdout(text):
+            loop = trains(ctx)
+            loop.adopt_trains(data)
+            loop.cascade_turn("ACE", False)
+            for _ in range(80):
+                loop.scene.draw(True)
+            loop.adopt_trains({"ACE": [[0], []]})
+            for _ in range(6):
+                loop.scene.draw(True)  # Awaiting the next cascade turn.
+            loop.cascade_turn("BDFM", False)
+            for _ in range(24):
+                loop.scene.draw(True)
+        self.assertNotIn("private", text.getvalue())
+        decoder = Decoder()
+        events = [e for line in text.getvalue().splitlines() if (e := decoder.feed(line.encode()))]
+        self.assertNotIn("fault", [e["event"] for e in events])
+        inputs = [e for e in events if e["event"] == "input"]
+        self.assertEqual(inputs[0]["leds"][0], ["ACE:stopped", "BDFM:moving"])
+        self.assertEqual(inputs[0]["shared"], 1)
+        samples = [e for e in events if e["event"] == "sample"]
+        self.assertTrue(any(e["led"] == 1 for e in samples))
+        for e in samples:
+            j = e["led"] * 3
+            g, r, b = written[e["frame"] - 1][j:j + 3]
+            self.assertEqual(e["rgb"], bytes((r, g, b)).hex())
+        shared = [e for e in samples if e["led"] == 0 and e["seq"] == 1]
+        self.assertTrue({"000050", "781400", "000000"} <= {e["rgb"] for e in shared})
+        self.assertTrue(all(e["expected"] == e["shown"] for e in shared))
+        solo = [e for e in samples if e["led"] == 0 and e["seq"] == 2]
+        self.assertNotEqual(solo[0]["expected"], solo[0]["shown"])
+        self.assertEqual(solo[-1]["expected"], solo[-1]["shown"])
+        self.assertEqual(solo[-1]["rgb"], "000050")
+        with patch.object(loop.scene.probe, "written", side_effect=MemoryError), \
+                patch("builtins.print") as status:
+            loop.scene.draw(True)
+            status.assert_called_once_with("PH1 X 3")
+            self.assertIsNone(loop.scene.probe)
+            loop.scene.draw(True)
+
+    def test_partial_input_is_not_an_empty_station(self):
+        decoder = Decoder()
+        for line in (b"private app data", b"PH1 I 4 123 10", b"PH1 D 4 1 private 002"):
+            self.assertIsNone(decoder.feed(line))
+        self.assertEqual(decoder.feed(b"PH1 E 4 1 0")["event"], "incomplete")
+        self.assertIsNone(decoder.feed(b"PH1 V 4 124 11 1 0 1 2 36 030405")["expected"])
 
     def test_fades_and_mid_fade_retarget(self):
         self.update({"A": [[-1, 0, 0, 2], []]})
