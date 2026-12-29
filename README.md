@@ -57,7 +57,8 @@ Peak Hold changes live train playback, not the LED driver.
 
 - In Pulse mode, arriving trains finish the current pulse and hold at its peak. Departing trains start pulsing from that peak. The application supplies the brightness curves and line colors.
 - In Pulse and Solid modes, trains fade in and out. When the lines at a station change, the LED blends from its last displayed color.
-- When multiple active line colors share an LED, it cycles smoothly through those colors. The cycle continues while trains are stopped. A single stopped color stays steady. White mode does not cycle colors.
+- When lines share an LED, each color gets a turn of about 1.2 seconds. In Pulse mode, a stopped line holds steady and a moving line completes one pulse during its turn. The LED crossfades between colors at full brightness. In Solid mode, it changes colors without pulsing.
+- If the same color represents both a stopped train and a moving train, the LED alternates a steady turn with a pulsing turn in Pulse mode. This also works in white. The board reports line groups, not individual trains.
 
 The modification leaves button previews and direct LED writes alone. An effect can pause the train loop, show an instant change, and then resume trains.
 
@@ -74,7 +75,12 @@ The tool checks the loader and selected application files against known SHA-256 
 
 The build does not change the original files or the compiled application. At startup, the hook checks the application files and board variant before it activates the modification. It skips `fallback_app/`.
 
-The serial console prints `Peak Hold: live frame` after the first nonblank train frame and `Peak Hold: shared stop` after the first shared stop cycles between distinct colors. These messages occur once per train loop. `Peak Hold: stock fallback` means the modification encountered an error and is handing control back to the original renderer.
+The serial console prints each of these messages at most once per train loop:
+
+- `Peak Hold: live frame` — The renderer wrote a nonblank train frame.
+- `Peak Hold: shared stop` — An LED with a stopped train blended two different colors.
+- `Peak Hold: mixed pulse` — A moving line reached the bottom of its pulse on an LED shared with a stopped line of another color.
+- `Peak Hold: stock fallback` — The modification encountered an error and is handing control back to the original renderer.
 
 ### Check the display behavior locally
 

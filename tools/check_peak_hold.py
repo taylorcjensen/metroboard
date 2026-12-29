@@ -216,10 +216,44 @@ def check_loop(transit, style):
         assert red in shared and green in shared
         assert all(sum(color) > 0 for color in shared)
         assert any(r and g for r, g, b in shared)
+        # The shorter peak-to-peak fade must still have intermediate
+        # frames. Bound the step relative to each channel's full swing.
         for a, b in zip(shared, shared[1:]):
-            assert max(abs(x - y) for x, y in zip(a, b)) < 6
+            for i in range(3):
+                assert abs(a[i] - b[i]) <= abs(red[i] - green[i]) // 6 + 1
     if transit == "SOLID":
         assert rgb(m, 0) == red
+
+    # Swap the moving group without changing membership. Let any in-flight
+    # dip finish, then locate the trough in one complete two-color cycle.
+    steps = m.NUM_PULSE_STEPS
+    for moving, peak, stopped in (("123", red, green), ("456", green, red)):
+        Stubs.trains = {group: [[], [26]] if group == moving else [[26], []]
+                        for group in ("123", "456")}
+        for _ in m.turn_order():
+            loop.send(None)
+        frames(steps * 2)
+        cycle = frames(steps * 2)
+        if transit == "SOLID":
+            assert peak in cycle and stopped in cycle
+            assert min(map(sum, cycle)) >= min(sum(red), sum(green)) - 1
+            continue
+        low = min(map(sum, cycle))
+        assert low < min(sum(red), sum(green))
+        if style == "WHITE":
+            assert cycle.count(stopped) >= steps
+            continue
+        assert low == 0
+        # The trough can round to black for several frames. Align on the
+        # two full moving-color peaks, not on the first zero sample.
+        half = steps // 3
+        repeated = cycle + cycle
+        starts = [i for i, color in enumerate(cycle) if color == peak
+                  and repeated[i + 2 * half] == peak and sum(repeated[i + half]) == low]
+        assert starts
+        i = starts[0]
+        assert repeated[i:i + half] == repeated[i + 2 * half:i + half:-1]
+        assert all(color == stopped for color in repeated[i + steps:i + steps + 2 * half + 1])
 
     # Pause live trains and flash two unrelated frames with no interpolation.
     Stubs.enabled = False
@@ -260,7 +294,7 @@ boot()  # Install the hook once through the supplied startup function.
 for transit in ("PULSED", "SOLID"):
     for style in ("COLOR", "WHITE"):
         check_loop(transit, style)
-print("Passed train-loop checks: shared stops, fades, pause and instant direct writes.")
+print("Passed train-loop checks: shared stops, moving-color swaps, fades, pause and instant writes.")
 count = 0
 for level in ("LOW", "MED", "HIGH"):
     for style in ("WHITE", "COLOR"):

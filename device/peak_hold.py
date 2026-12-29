@@ -57,9 +57,10 @@ def install(app_dir):
     app_main.main = start
 
 
-# Bit zero means at least one train is stopped. Other bits identify routes.
-# One physical LED can belong to several route groups.
-_STOP = 1
+# One bit per route in each half: stopped below, moving above. A group
+# can occur in both lists. Keep the packed state within a small ESP32 int.
+_SHIFT = 15
+_STOPPED = (1 << _SHIFT) - 1
 _FADE = 15  # frames; the board's normal pulse clock drives all transitions
 
 
@@ -77,23 +78,31 @@ class _Scene:
 
         self.m = metro
         self.routes = tuple(metro.turn_order())
-        if not 0 < len(self.routes) <= 15:
+        if not 0 < len(self.routes) <= _SHIFT:
             raise ValueError("Unsupported route map")
         self.hold = metro.PULSE_HOLD_FRAMES
         self.steps = metro.NUM_PULSE_STEPS
         self.cycle = self.steps * 2 + self.hold
         self.fade = _ease(_FADE)
-        self.wave = _ease(self.steps)
-        self.clock = 0
+        # Shared LED: one complete dip (or steady hold) followed by a
+        # peak-to-peak crossfade. Sample the stock ramp in both directions.
+        half = self.steps // 3
+        dwell = 2 * half
+        self.dip = tuple(3 * (min(i, dwell - i) * self.steps // half)
+                         for i in range(dwell))
+        self.wave = _ease(self.steps - dwell)
+        self.mixed_pulse = False
         self.palette = None
         self.settings = None
         self.snapshot = None
         self.frame = bytearray(metro.count * 3)
         self.start = bytearray(len(self.frame))
         self.age = bytearray(metro.count)
-        self.phase = bytearray(metro.count)
-        self.shown = array("H", bytearray(metro.count * 2))
-        self.wanted = array("H", bytearray(metro.count * 2))
+        self.phase = array("H", bytearray(metro.count * 2))
+        self.slots = bytearray(metro.count)
+        self.dipping = bytearray(metro.count)
+        self.shown = array("I", bytearray(metro.count * 4))
+        self.wanted = array("I", bytearray(metro.count * 4))
 
     def _index(self, trains):
         # Combine the *whole* snapshot before applying staggered turns.
@@ -105,11 +114,10 @@ class _Scene:
             pair = trains.get(route)
             if not isinstance(pair, list) or len(pair) != 2:
                 continue
-            bit = 2 << i
             for group in (0, 1):
                 if not isinstance(pair[group], list):
                     continue
-                mask = bit if group else bit | _STOP
+                mask = 1 << (i + group * _SHIFT)
                 for led in pair[group]:
                     if isinstance(led, int) and 0 <= led < len(wanted):
                         wanted[led] |= mask
@@ -128,21 +136,22 @@ class _Scene:
             m._old[route] = pair
         else:
             m._old.pop(route, None)
-        bit = 2 << self.routes.index(route)
+        bit = 1 << self.routes.index(route)
+        bit |= bit << _SHIFT
         shown, wanted = self.shown, self.wanted
         for led in range(m.count):
             old, new = shown[led], wanted[led]
             if old == new or not (old | new) & bit:
                 continue
-            if (old ^ new) & ~_STOP:
-                # Retarget from the last visible frame, even midway through
-                # another fade. A stop/departure alone never resets a pulse.
-                j = led * 3
-                for k in range(j, j + 3):
-                    self.start[k] = self.frame[k]
+            # Changing motion alone keeps the clock. If a route gains
+            # or loses a second turn, another color may now occupy this
+            # slot even when the total number of turns stays the same.
+            before = (old & _STOPPED) | (old >> _SHIFT)
+            after = (new & _STOPPED) | (new >> _SHIFT)
+            if before != after or (old & (old >> _SHIFT)) != (new & (new >> _SHIFT)):
                 self.age[led] = 1
                 if not old:
-                    self.phase[led] = m._pulse_offsets[led] if pulsed and not new & _STOP else 0
+                    self.phase[led] = m._pulse_offsets[led] if pulsed and not new & _STOPPED else 0
             shown[led] = new
 
     def _colors(self):
@@ -158,22 +167,29 @@ class _Scene:
         for i, route in enumerate(self.routes):
             high = m._route_color(route)
             if high is not None:
-                self.ramps[2 << i] = m._bake_route(
+                self.ramps[1 << i] = m._bake_route(
                     high, low, self.steps, m.PULSE_GAMMA, 1.0 / m.PULSE_GAMMA)
         self.palette = m.colormap
         self.settings = settings
 
-    def _mix(self, mask):
-        # Identical colors (including white) need no cycling.
-        ramps = []
-        for bit, ramp in self.ramps.items():
-            if mask & bit and ramp not in ramps:
-                ramps.append(ramp)
+    def _mix(self, state):
+        # Keep route order stable through stop/departure changes. Collapse
+        # identical indications, but not a hold and a pulse of the same hue.
+        turns = []
+        for i in range(len(self.routes)):
+            bit = 1 << i
+            ramp = self.ramps.get(bit)
+            if ramp is None:
+                continue
+            if state & bit and (ramp, False) not in turns:
+                turns.append((ramp, False))
+            if state & (bit << _SHIFT) and (ramp, True) not in turns:
+                turns.append((ramp, True))
         # Don't accumulate combinations across the lifetime of the device.
         if len(self.mixes) >= 64:
             self.mixes.clear()
-        self.mixes[mask] = ramps
-        return ramps
+        self.mixes[state] = turns
+        return turns
 
     def draw(self, pulsed):
         if not isinstance(self.m.colormap, dict):
@@ -182,23 +198,37 @@ class _Scene:
         buf, src = self.frame, self.start
         shown, ages, phases = self.shown, self.age, self.phase
         hold, steps, cycle = self.hold, self.steps, self.cycle
-        clock, mixes = self.clock, self.mixes
+        mixes, slots, dipping = self.mixes, self.slots, self.dipping
+        dip, wave = self.dip, self.wave
         blended = False
         for led in range(len(shown)):
             state, age = shown[led], ages[led]
             if not state and not age:
                 continue
-            mask = state & ~_STOP
-            colors = mixes.get(mask)
-            if colors is None:
-                colors = self._mix(mask)
-            if not colors:
+            turns = mixes.get(state)
+            if turns is None:
+                turns = self._mix(state)
+            count = len(turns)
+            if age == 1 or slots[led] != count:
+                # Retarget from the last visible frame, even mid-fade. A
+                # single pulse and a shared sequence use different clocks.
+                j = led * 3
+                for k in range(j, j + 3):
+                    src[k] = buf[k]
+                age = 1
+                if count > 1:
+                    phases[led] = (self.m._pulse_offsets[led] % count) * steps
+                elif slots[led] > 1:
+                    phases[led] = 0
+                slots[led] = count
+            if not count:
                 red = green = blue = 0
-            else:
+            elif count == 1:
                 # A stop finishes its pulse and parks at phase zero. A
                 # departure starts there, not at the current global phase.
                 phase = phases[led]
-                if not pulsed or state & _STOP:
+                a, moving = turns[0]
+                if not pulsed or not moving:
                     if phase <= hold or phase == cycle - 1:
                         phase = 0
                         phases[led] = 0
@@ -208,27 +238,38 @@ class _Scene:
                     phases[led] = (phase + 1) % cycle
                 step = phase - hold if phase > hold else 0
                 j = 3 * (cycle - phase if step > steps else step)
-                if len(colors) == 1:
-                    a = colors[0]
+                red, green, blue = a[j], a[j + 1], a[j + 2]
+                # Quantization can extend the peak past the hold frames.
+                if phase and (not pulsed or not moving):
+                    if red == a[0] and green == a[1] and blue == a[2]:
+                        phases[led] = 0
+            else:
+                phase = phases[led]
+                index, tick = phase // steps, phase % steps
+                a, moving = turns[index]
+                if tick == 0:
+                    # Latch at the peak. A mid-pulse arrival finishes this
+                    # dip; a departure never joins halfway through a dip.
+                    dipping[led] = pulsed and moving
+                if tick < len(dip):
+                    j = dip[tick] if dipping[led] else 0
                     red, green, blue = a[j], a[j + 1], a[j + 2]
-                    # Quantization can extend the peak past the hold frames.
-                    if phase and (not pulsed or state & _STOP):
-                        if red == a[0] and green == a[1] and blue == a[2]:
-                            phases[led] = 0
+                    if j == steps * 3 and moving and state & _STOPPED and not self.mixed_pulse:
+                        for other, moves in turns:
+                            if not moves and other != a:
+                                self.mixed_pulse = True
+                                break
                 else:
-                    # The color clock is independent of the brightness
-                    # clock. Even a stopped train can breathe between hues.
-                    t = clock + self.m._pulse_offsets[led]
-                    index = (t // steps) % len(colors)
-                    a, b = colors[index], colors[(index + 1) % len(colors)]
-                    w = self.wave[t % steps]
-                    if not age and state & _STOP and 0 < w < 256:
+                    b = turns[(index + 1) % count][0]
+                    w = wave[tick - len(dip)]
+                    if state & _STOPPED and 0 < w < 256 and a != b:
                         blended = True
-                    red = a[j] + ((b[j] - a[j]) * w + 128 >> 8)
-                    j += 1
-                    green = a[j] + ((b[j] - a[j]) * w + 128 >> 8)
-                    j += 1
-                    blue = a[j] + ((b[j] - a[j]) * w + 128 >> 8)
+                    red = a[0] + ((b[0] - a[0]) * w + 128 >> 8)
+                    green = a[1] + ((b[1] - a[1]) * w + 128 >> 8)
+                    blue = a[2] + ((b[2] - a[2]) * w + 128 >> 8)
+                # Let the entry fade reach peak before the first turn.
+                if not age:
+                    phases[led] = (phase + 1) % (steps * count)
             j = led * 3
             if age:
                 w = self.fade[age]
@@ -237,7 +278,6 @@ class _Scene:
                 blue = src[j + 2] + ((blue - src[j + 2]) * w + 128 >> 8)
                 ages[led] = 0 if age == _FADE else age + 1
             buf[j], buf[j + 1], buf[j + 2] = green, red, blue
-        self.clock = clock + 1
         strip = self.m.parent
         strip.get_buffer()[:len(buf)] = buf
         strip.write()
@@ -267,7 +307,7 @@ class _Trains(_View):
         super().__init__(ctx.lights.metro)
         self.mode = ctx.realtime.get_transit_mode
         self.scene = _Scene(self.source)
-        self.reported_frame = self.reported_blend = False
+        self.reported_frame = self.reported_blend = self.reported_mixed = False
 
     def schedule(self):
         # That loop uses this value solely to schedule/cancel the pulser
@@ -304,6 +344,9 @@ class _Trains(_View):
                 if not self.reported_blend and blended:
                     self.reported_blend = True
                     _status("Peak Hold: shared stop")
+                if not self.reported_mixed and self.scene.mixed_pulse:
+                    self.reported_mixed = True
+                    _status("Peak Hold: mixed pulse")
             except Exception:
                 self.scene = None
                 break

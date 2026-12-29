@@ -130,7 +130,7 @@ class SceneTest(unittest.TestCase):
         self.assertEqual(self.scene.phase[0], phase + 1)
 
     def test_shared_stop_cycles_all_hues_despite_refreshes(self):
-        self.update({"A": [[0], []], "B": [[0], []], "C": [[], [0]]})
+        self.update({"A": [[0], []], "B": [[0], []], "C": [[0], []]})
         self.frames(peak_hold._FADE)
         frames = []
         for route in self.colors:
@@ -139,6 +139,86 @@ class SceneTest(unittest.TestCase):
         for color in self.colors.values():
             self.assertIn(tuple(color), frames)
         self.assertTrue(all(sum(frame) >= 80 for frame in frames))
+
+    def assert_turn(self, frames, route, moving, following):
+        full = tuple(self.colors[route])
+        end = len(self.scene.dip)
+        self.assertEqual(len(frames), self.scene.steps)
+        self.assertEqual(frames[0], full)
+        self.assertEqual(frames[end], full)
+        if moving:
+            middle = end // 2
+            self.assertEqual(frames[middle], (0, 0, 0))
+            self.assertEqual(frames[:middle], frames[end:middle:-1])
+            self.assertGreater(sum(frames[1]), sum(frames[middle]))
+            self.assertLess(sum(frames[1]), sum(full))
+            for color in frames[:end]:
+                self.assertTrue(all(not value or channel for value, channel in zip(color, full)))
+        else:
+            self.assertEqual(frames[:end], [full] * end)
+        # Between peaks the channel ratios must sum to one (plus rounding).
+        target = self.colors[following]
+        for color in frames[end:]:
+            total = sum(c / (a or b) for c, a, b in zip(color, full, target) if a or b)
+            self.assertAlmostEqual(total, 1, delta=0.015)
+        self.assertNotEqual(frames[-1], full)
+
+    def test_each_color_owns_its_pulse(self):
+        self.metro._pulse_offsets[0] = 0
+        for moving in ("", "A", "B", "AB"):
+            for pulsed in (True, False):
+                with self.subTest(moving=moving, pulsed=pulsed):
+                    self.scene = peak_hold._Scene(self.metro)
+                    trains = {r: [[], [0]] if r in moving else [[0], []] for r in "AB"}
+                    self.update(trains, pulsed=pulsed)
+                    self.frames(peak_hold._FADE, pulsed)
+                    for route, following in (("A", "B"), ("B", "A")):
+                        frames = self.frames(4, pulsed)
+                        self.update(dict(trains), following, pulsed)
+                        frames.extend(self.frames(self.scene.steps - 4, pulsed))
+                        self.assert_turn(frames, route, pulsed and route in moving, following)
+                    self.assertEqual(self.scene.mixed_pulse, pulsed and len(moving) == 1)
+
+    def test_shared_mid_dip_swap_finishes_then_holds(self):
+        self.metro._pulse_offsets[0] = 0
+        self.update({"A": [[], [0]], "B": [[0], []]})
+        self.frames(peak_hold._FADE)
+        first = self.frames(4)
+        self.update({"A": [[0], []], "B": [[], [0]]})
+        first.extend(self.frames(self.scene.steps - 4))
+        self.assert_turn(first, "A", True, "B")
+        self.assert_turn(self.frames(self.scene.steps), "B", True, "A")
+        self.assert_turn(self.frames(self.scene.steps), "A", False, "B")
+
+    def test_shared_to_single_retargets_the_last_frame(self):
+        self.update({"A": [[0], []], "B": [[], [0]]})
+        self.frames(peak_hold._FADE + self.scene.steps)
+        last = self.frames(4)[-1]
+        self.update({"A": [[0], []]})
+        fade = self.frames(peak_hold._FADE)
+        self.assertLess(max(abs(a - b) for a, b in zip(last, fade[0])), 4)
+        self.assertEqual(fade[-1], tuple(self.colors["A"]))
+
+    def test_second_turn_changes_color_without_a_snap(self):
+        self.metro._pulse_offsets[0] = 0
+        self.update({"A": [[0], [0]], "B": [[0], []]})
+        last = self.frames(peak_hold._FADE + self.scene.steps + 1)[-1]
+        self.assertEqual(last, tuple(self.colors["A"]))
+        self.update({"A": [[0], []], "B": [[0], [0]]})
+        fade = self.frames(peak_hold._FADE)
+        self.assertLess(max(abs(a - b) for a, b in zip(last, fade[0])), 4)
+        self.assert_turn(self.frames(self.scene.steps), "A", False, "B")
+        self.assertEqual(self.frames(self.scene.steps), [tuple(self.colors["B"])] * self.scene.steps)
+        self.assert_turn(self.frames(self.scene.steps), "B", True, "A")
+
+    def test_same_hue_can_hold_and_pulse(self):
+        self.update({"A": [[0], [0]]})
+        self.frames(peak_hold._FADE)
+        self.assertEqual(self.frames(self.scene.steps), [(120, 0, 0)] * self.scene.steps)
+        self.assertIn((0, 0, 0), self.frames(self.scene.steps))
+        self.assertFalse(self.scene.mixed_pulse)
+        self.update({"A": [[0], []]})
+        self.assertEqual(self.frames(peak_hold._FADE)[-1], (120, 0, 0))
 
     def test_solid_mode_and_direct_writes(self):
         self.update({"A": [[], [0]]}, pulsed=False)
