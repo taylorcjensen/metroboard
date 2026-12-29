@@ -22,6 +22,39 @@ def kernels():
     return SimpleNamespace(**module)
 
 
+class Output(unittest.TestCase):
+    def test_idf_pressure_and_fragmentation(self):
+        from metro.runtime import _room_for_rmt
+
+        def room(free, largest):
+            esp = SimpleNamespace(HEAP_DATA=4, idf_heap_info=lambda cap: [
+                (10000, 5000, 2000, 0), (20000, free, largest, 0)])
+            return _room_for_rmt(esp)
+
+        self.assertFalse(room(4000, 4000))
+        self.assertFalse(room(10000, 2000))
+        self.assertTrue(room(10000, 5600))
+
+    def test_first_pixel_follows_white_and_blackout(self):
+        strip = SimpleNamespace(buf=bytearray((PIXELS + INDICATORS) * 3), write=lambda: None)
+        p = Panel(strip, [None] * 5)
+        cfg = dict(power=True, brightness=180, color="Line colors", motion="Pulse",
+                   home=0, effect="Normal (Trains)")
+        with patch.object(lights, "_c3", kernels()):
+            r = lights.Renderer(bytes(PIXELS * 2), [])
+            r.update([(0, "6", False)])
+            for t in (0, 400):
+                p.show(r.draw(t, cfg, t), cfg, t)
+            self.assertGreater(strip.buf[0], strip.buf[1])
+            cfg["color"] = "Warm white"
+            for t in (500, 900):
+                p.show(r.draw(t, cfg, t), cfg, t)
+            self.assertGreater(strip.buf[1], strip.buf[0])
+            cfg["power"] = False
+            p.show(r.blank(), cfg, 1000)
+            self.assertEqual(strip.buf[:3], bytes(3))
+
+
 class FastPath(unittest.TestCase):
     def test_same_frames_including_changes_and_wrap(self):
         fast = kernels()

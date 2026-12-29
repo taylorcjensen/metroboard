@@ -112,7 +112,24 @@ async def network_tasks(board, config):
         await asyncio.sleep(3)
 
 
+def _room_for_rmt(esp):
+    # MP 1.25 installs a temporary native driver on every write. Its task
+    # can block if native RAM runs out while TLS holds packet buffers.
+    # These are conservative device watermarks, not driver size guarantees.
+    free = largest = 0
+    for region in esp.idf_heap_info(esp.HEAP_DATA):
+        free += region[1]
+        largest = max(largest, region[2])
+    return free >= 12000 and largest >= 4096
+
+
 async def frames(board, panel, watchdog, configured):
+    import sys
+    esp = None
+    if sys.platform == "esp32":
+        import esp32 as esp
+        print("NYC: rmt", esp.RMT.bitstream_channel())
+    deferred = 0
     log = time.ticks_ms()
     previous = log
     peak, gap, count = 0, 0, 0
@@ -124,6 +141,12 @@ async def frames(board, panel, watchdog, configured):
         panel.buttons(now, board.control)
         frame = board.draw(now, unix(), DIM_FLOOR)
         status = 1 if not configured else 2 if len(board.active) != len(FEEDS) else 0
+        # Hold the last latched frame during native heap pressure. Never
+        # switch to bit-banging. A deferred blackout retries until written.
+        if esp and not (panel.dark and not board.control.values["power"]) and not _room_for_rmt(esp):
+            deferred += 1
+            await asyncio.sleep_ms(25)
+            continue
         panel.show(frame, board.control.values, now, status)
         watchdog.feed()
         duration = time.ticks_diff(time.ticks_ms(), start)
@@ -132,7 +155,10 @@ async def frames(board, panel, watchdog, configured):
         if time.ticks_diff(start, log) >= 15000:
             print("NYC: feeds frames max-work-ms max-gap-ms free", len(board.active),
                   count, peak, gap, gc.mem_free())
-            # Post-write counts only. No credentials, coordinates or trip IDs.
+            if deferred:
+                print("NYC: deferred", deferred)
+                deferred = 0
+            # Post-write buffer, not an optical measurement. No trip IDs.
             if board.active and board.control.values["power"]:
                 oldest = min(board.feeds[n].stamp for n in board.active)
                 lit = 0
@@ -141,13 +167,13 @@ async def frames(board, panel, watchdog, configured):
                     if buf[j] or buf[j + 1] or buf[j + 2]:
                         lit += 1
                 print("NYC: front-age", lit, unix() - oldest)
+                print("NYC: first-rgb", buf[1], buf[0], buf[2])
             if board.errors:
                 print("NYC: feed errors", board.errors)
             log, peak, gap, count = start, 0, 0, 0
-        # A physical strip write masks interrupts. Give TCP time between
-        # frames while decoding a feed, without stopping the animation.
+        # Give the temporary RMT task time to retire, even after a slow frame.
         target = 82 if board.receiving else 50 if board.control.values["power"] else 70
-        await asyncio.sleep_ms(max(1, target - duration))
+        await asyncio.sleep_ms(max(20, target - duration))
 
 
 async def run():

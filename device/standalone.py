@@ -27,9 +27,10 @@ def load():
         return run
 
     import esp32
-    # The RMT bitstream driver needs a fresh native allocation per frame.
-    # On the C3 it can stall with a live TLS socket. Drive GPIO 0 directly.
-    esp32.RMT.bitstream_channel(None)
+    # On this C3 the software bitstream stretches the first high pulse,
+    # setting the high bit of LED 0's green byte even on an all-black frame.
+    # Use hardware timing. Keep the TLS reservations below for RMT headroom.
+    esp32.RMT.bitstream_channel(0)
     if machine.freq() != 160000000:
         machine.freq(160000000)
     if "local.json" not in os.listdir():
