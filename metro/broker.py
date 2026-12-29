@@ -8,11 +8,31 @@ Use non-retained QoS 0 commands. No offline queue, persistent session or TLS.
 
 import asyncio
 import json
+import os
 import struct
 
 
 _SELECTS = ('color', 'route', 'direction', 'motion', 'effect')
-_FIELDS = ('power', 'brightness') + _SELECTS
+_ORIGINS = "origins.json"
+
+
+def _selects(control):
+    if 'origin' in control.values:
+        return _SELECTS + ('origin',)
+    return _SELECTS
+
+
+def _origin_label(code):
+    if code == "Random":
+        return code
+    prefix = '"' + code + ' '
+    with open(_ORIGINS) as f:
+        for line in f:
+            if line.startswith(prefix):
+                return json.loads(line.rstrip().rstrip(","))
+    raise ValueError("unknown startup station")
+
+
 _TIMEOUT = 10
 _RETRY = 5
 
@@ -38,19 +58,40 @@ def _connect(config, board, availability):
     return _string('MQTT') + struct.pack('>BBH', 4, flags, 60) + payload
 
 
-async def _send(writer, header, body):
-    size = len(body)
+def _header(header, size):
     prefix = bytearray([header])
     while size >= 128:
         prefix.append(128 | (size & 127))
         size >>= 7
     prefix.append(size)
-    writer.write(bytes(prefix) + body)
+    return bytes(prefix)
+
+
+async def _send(writer, header, body):
+    writer.write(_header(header, len(body)) + body)
     await asyncio.wait_for(writer.drain(), _TIMEOUT)
 
 
 async def _publish(writer, topic, value):
     await _send(writer, 0x31, _string(topic) + value.encode())
+
+
+async def _discover_origins(writer, topic, item):
+    # Avoid simultaneously materializing hundreds of strings and a full packet
+    # in the ESP32 heap. This is still one retained publication on the wire.
+    start = _string(topic) + json.dumps(item)[:-1].encode() + b',"options":'
+    size = len(start) + os.stat(_ORIGINS)[6] + 1
+    writer.write(_header(0x31, size) + start)
+    with open(_ORIGINS, "rb") as f:
+        while True:
+            chunk = f.read(768)
+            if not chunk:
+                break
+            writer.write(chunk)
+            await asyncio.wait_for(writer.drain(), _TIMEOUT)
+            await asyncio.sleep(0)
+    writer.write(b'}')
+    await asyncio.wait_for(writer.drain(), _TIMEOUT)
 
 
 async def _read(reader):
@@ -94,6 +135,17 @@ def _command(control, topics, body):
         value = int(data)
         if not 1 <= value <= 255:
             return
+    elif field == 'origin':
+        if data == b'Random':
+            value = 'Random'
+        else:
+            if len(data) < 3 or not all(48 <= c <= 57 or 65 <= c <= 90 for c in data[:3]):
+                return
+            value = data[:3].decode()
+            if control.atlas.find(value) < 0:
+                return
+            if len(data) > 3 and data != _origin_label(value).encode():
+                return
     else:
         # Match encoded options exactly, including on ports without strict UTF-8.
         for value in control.options[field]:
@@ -120,7 +172,7 @@ async def _receive(reader, control, topics, pong):
 
 
 async def _discover(writer, control, prefix, board, base, availability):
-    for field in ('power',) + _SELECTS:
+    for field in ('power',) + _selects(control):
         component = 'light' if field == 'power' else 'select'
         item = {
             'name': 'Display' if field == 'power' else field[0].upper() + field[1:],
@@ -135,19 +187,26 @@ async def _discover(writer, control, prefix, board, base, availability):
             item['brightness_command_topic'] = base + 'set/brightness'
             item['brightness_state_topic'] = base + 'state/brightness'
             item['brightness_scale'] = 255
+        elif field == 'origin':
+            item['name'] = 'Startup station'
         else:
             item['options'] = control.options[field]
         topic = '%s/%s/%s/%s/config' % (prefix, component, board, field)
-        await _publish(writer, topic, json.dumps(item))
+        if field == 'origin':
+            await _discover_origins(writer, topic, item)
+        else:
+            await _publish(writer, topic, json.dumps(item))
 
 
 async def _sync(writer, control, base, previous):
     revision = control.revision
-    for field in _FIELDS:
+    for field in ('power', 'brightness') + _selects(control):
         value = control.values[field]
         if previous.get(field) != value:
             if field == 'power':
                 payload = 'ON' if value else 'OFF'
+            elif field == 'origin':
+                payload = _origin_label(value)
             else:
                 payload = str(value)
             await _publish(writer, base + 'state/' + field, payload)
@@ -158,7 +217,8 @@ async def _sync(writer, control, base, previous):
 async def _subscribe(reader, writer, base, control):
     # One wildcard subscription, QoS 0; exact topic allowlist in _command.
     await _send(writer, 0x82, b'\x00\x01' + _string(base + 'set/+') + b'\x00')
-    commands = {(base + 'set/' + key).encode(): key for key in _FIELDS}
+    fields = ('power', 'brightness') + _selects(control)
+    commands = {(base + 'set/' + key).encode(): key for key in fields}
     while True:
         header, body = await _read(reader)
         if header == 0x90 and body == b'\x00\x01\x00':

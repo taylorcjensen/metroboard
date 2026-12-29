@@ -6,6 +6,7 @@ import struct
 from pathlib import Path
 
 from metro.atlas import Atlas
+from tools.network import network_data
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = ROOT / "artifacts/standalone/atlas"
@@ -37,8 +38,9 @@ def load(folder=DEFAULT):
         raise ValueError("expected each NYC LED exactly once")
     if len(keys) != 496 or len(lookup) != len(keys) * 3:
         raise ValueError("incomplete NYC stop list")
-    paths = _paths(json.loads((folder / "services.json").read_text()), lookup)
-    out = bytearray(struct.pack("<4sHHH", b"NYC1", len(spots), len(keys), len(paths)))
+    services = json.loads((folder / "services.json").read_text())
+    paths = _paths(services, lookup)
+    out = bytearray(struct.pack("<4sHHH", b"NYC2", len(spots), len(keys), len(paths)))
     for row in spots:
         for pos, total in zip(row["xy_px"], (width, height)):
             out.append(round(pos * 255 / total))
@@ -48,6 +50,7 @@ def load(folder=DEFAULT):
         out.extend(struct.pack("<3sH", key.encode("ascii"), lookup[key]))
     for path in paths:
         out.extend(struct.pack("<H%dH" % len(path), len(path), *path))
+    out.extend(network_data(folder, keys, services))
     atlas = Atlas(io.BytesIO(out))
     for stop, led in lookup.items():
         i = atlas.find(stop)

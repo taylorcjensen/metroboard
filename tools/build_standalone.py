@@ -13,7 +13,7 @@ import tempfile
 
 from tools.local_atlas import DEFAULT, ROOT, load
 
-MODULES = ("__init__", "atlas", "broker", "core", "fetch", "gtfs", "lights", "panel", "runtime")
+MODULES = ("__init__", "atlas", "broker", "core", "fetch", "gtfs", "lights", "panel", "runtime", "wave")
 # Amazon Root CA 1. The device verifies the chain, date and hostname on each GET.
 CA = "8ecde6884f3d87b1125ba31ac3fcb13d7016de7f57cc904fe1cb97c6ae98196e"
 GEOMETRY = dict(block_size=4096, block_count=512, read_size=32, prog_size=32,
@@ -70,6 +70,15 @@ def provision(home):
     return json.dumps(cfg).encode()
 
 
+def origin_options(panel):
+    # Keep one quoted option per line so MQTT discovery can stream from flash.
+    stops = [s for led in panel["leds"] for s in led["stops"]]
+    labels = ["Random"] + [
+        "%s %s (%s)" % (s["id"], s["name"], s["routes"])
+        for s in sorted(stops, key=lambda s: (s["name"], s["id"]))]
+    return json.dumps(labels, indent=0, ensure_ascii=False).encode()
+
+
 def image(files):
     from littlefs import LittleFS, UserContext
     fs = LittleFS(**GEOMETRY)
@@ -92,10 +101,14 @@ def image(files):
 
 def main(args):
     os.umask(0o077)
-    atlas, blob, _ = load(args.atlas)
+    atlas, blob, panel = load(args.atlas)
     if atlas.find(args.home) < 0 or len(args.home) != 3:
         raise SystemExit("Use a three-character parent stop ID from station-leds.csv")
+    if args.origin != "Random" and (len(args.origin) != 3 or atlas.find(args.origin) < 0):
+        raise SystemExit("Use a parent stop ID or Random for --origin")
     files = compile_files(args.mpy_cross)
+    files["origins.json"] = origin_options(panel)
+    files["nyc.json"] = json.dumps({"origin": args.origin}).encode()
     files["stations.dat"] = bytes(blob)
     files["mta.der"] = root_der()
     if args.provision:
@@ -128,4 +141,5 @@ if __name__ == "__main__":
     parser.add_argument("--atlas", type=Path, default=DEFAULT)
     parser.add_argument("--provision", action="store_true", help="prompt for private device settings")
     parser.add_argument("--home", default="225", help="home stop for a provisioned device")
+    parser.add_argument("--origin", default="301", help="startup parent stop ID or Random")
     main(parser.parse_args())

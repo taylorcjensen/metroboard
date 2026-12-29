@@ -24,6 +24,7 @@ class Panel:
         if len(strip.buf) != 3 * (PIXELS + INDICATORS) or len(pins) != len(PINS):
             raise ValueError("NYC hardware mismatch")
         self.strip = strip
+        self.dark = False
         self.pins = pins
         self.sample = 0
         self.held = 0
@@ -60,6 +61,15 @@ class Panel:
     def show(self, frame, settings, now, status=0):
         if len(frame) != 3 * PIXELS:
             raise ValueError("NYC RGB frame length")
+        if not settings["power"]:
+            if not self.dark:
+                self.preview = None
+                for i in range(len(self.strip.buf)):
+                    self.strip.buf[i] = 0
+                self.strip.write()
+                self.dark = True
+            return
+        self.dark = False
         total = sum(frame)
         scale = min(CHANNEL * 256, (BUDGET * 255 * 256) // total) if total else 0
         lut = self.lut

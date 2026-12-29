@@ -1,6 +1,9 @@
 """Shared clock, controls and transaction boundary for complete MTA snapshots."""
 
+import asyncio
+
 from .lights import Renderer, DURATIONS
+from .wave import Wave, WAVE, RANDOM
 
 FEEDS = ("irt", "ace", "bdfm", "g", "jz", "nqrw", "l", "si")
 ROUTES = ("1", "2", "3", "4", "5", "6", "6X", "7", "7X", "A", "B", "C", "D",
@@ -14,7 +17,7 @@ OPTIONS = {
     "route": (ALL,) + ROUTES,
     "motion": ("Pulse", "Solid"),
     "effect": (NORMAL, "Home", "Express", "Ripple", "Constellation", "Breathe",
-               "Rainbow", "Comets", "Aurora"),
+               "Rainbow", "Comets", "Aurora", WAVE),
     "cadence": ("Fast", "Standard", "Slow"),
 }
 TICK_MASK = (1 << 29) - 1
@@ -26,12 +29,19 @@ class Control:
         self.options = OPTIONS
         self.revision = 0
         self.start = None
+        self.awake = asyncio.Event()
+        self.awake.set()
+        self.wave = None
+        self.resume = NORMAL
         # Demonstration origin on the 3, not an inferred home address.
         i = max(0, atlas.find("225"))
         self._home = atlas.parent(i)
         self.values = {"power": True, "brightness": 180, "home": atlas.led(i)}
         for field in OPTIONS:
             self.values[field] = OPTIONS[field][0]
+        if atlas.network:
+            self.values["origin"] = "301" if atlas.find("301") >= 0 else atlas.parent(0)
+            self.values["effect"] = WAVE
 
     def home_name(self):
         return self._home
@@ -40,6 +50,27 @@ class Control:
         if field == "power":
             if type(value) is not bool:
                 return False
+            if self.values["power"] != value:
+                if value:
+                    self.awake.set()
+                    if self.atlas.network:
+                        current = self.values["effect"]
+                        if current != WAVE:
+                            self.resume = NORMAL if current in DURATIONS else current
+                        self.values["effect"] = WAVE
+                        self.start = None
+                else:
+                    self.awake.clear()
+                    if self.values["effect"] == WAVE:
+                        self.values["effect"] = self.resume
+                        self.start = None
+        elif field == "origin":
+            if not self.atlas.network or type(value) is not str:
+                return False
+            if value != RANDOM and (len(value) != 3 or self.atlas.find(value) < 0):
+                return False
+            if self.values["effect"] == WAVE:
+                self.start = None
         elif field == "brightness":
             if type(value) is not int or not 1 <= value <= 255:
                 return False
@@ -54,18 +85,39 @@ class Control:
         elif type(field) is not str or value not in OPTIONS.get(field, ()):
             return False
         if field == "effect":
+            if value == WAVE and not self.atlas.network:
+                return False
+            self.resume = NORMAL
             self.start = None
         self.values[field] = value
         self.revision += 1
         return True
 
+    def _launch(self):
+        origin = self.values["origin"]
+        if origin == RANDOM:
+            import os
+            raw = os.urandom(2)
+            i = (raw[0] * 256 + raw[1]) % self.atlas.count
+            if self.wave and self.atlas.parent(i) == self.wave.origin:
+                i = (i + 1) % self.atlas.count
+            origin = self.atlas.parent(i)
+        # Keep only the last small LED schedule. Repeated wakes from a fixed
+        # station do not need another network traversal.
+        if not self.wave or self.wave.origin != origin:
+            self.wave = Wave(self.atlas, origin)
+
     def advance(self, ms):
+        effect = self.values["effect"]
         if self.start is None:
+            if effect == WAVE:
+                self._launch()
             self.start = ms
         elapsed = (ms - self.start) & TICK_MASK
-        duration = DURATIONS.get(self.values["effect"])
+        duration = self.wave.duration if effect == WAVE else DURATIONS.get(effect)
         if duration and elapsed >= duration:
-            self.change("effect", NORMAL)
+            self.change("effect", self.resume if effect == WAVE else NORMAL)
+            self.start = ms
             return 0
         return elapsed
 
@@ -184,6 +236,10 @@ class Board:
         self.dirty = False
 
     def draw(self, ms, unix, floor=0):
-        elapsed = self.control.advance(ms)
+        control = self.control
+        if not control.values["power"]:
+            return self.renderer.blank()
+        elapsed = control.advance(ms)
         self.refresh(unix)
-        return self.renderer.draw(ms & TICK_MASK, self.control.values, elapsed, floor)
+        return self.renderer.draw(ms & TICK_MASK, control.values, elapsed, floor,
+                                  control.wave, control.resume)

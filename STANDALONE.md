@@ -16,20 +16,32 @@ Use a little-endian host with Python 3.13. The simulator needs no additional Pyt
    ```
 
 3. Open <http://127.0.0.1:8765/>. The simulator listens on loopback only.
-4. Search for `A15`. The demo keeps a stopped northbound A and a moving southbound D at this stop. The blue turn holds steady. The orange turn pulses. Both colors meet at full brightness.
-5. Select **Only 3**. The simulator filters by route ID, not by red LEDs. Select a lit station to follow a specific trip.
-6. Select **Home**. When the wave ends, the display returns to trains with the route filter intact.
-7. To stop the server, press `Ctrl+C` in the terminal.
+4. Let the startup wave finish, or select **Trains** to skip it.
+5. Search for `A15`. The demo keeps a stopped northbound A and a moving southbound D at this stop. The blue turn holds steady. The orange turn pulses. Both colors meet at full brightness.
+6. Select **Only 3**. The simulator filters by route ID, not by red LEDs. Select a lit station to follow a specific trip.
+7. Select **Home**. When the wave ends, the display returns to trains with the route filter intact.
+8. To stop the server, press `Ctrl+C` in the terminal.
 
 Other modes:
 
 | Command | Result |
 | --- | --- |
-| `python3 -m tools.simulate` | Fetch live MTA data. The feeds become available one at a time. |
+| `python3 -m tools.simulate` | Start live MTA polling when a browser requests the first frame. The feeds become available one at a time. |
+| `python3 -m tools.simulate --demo --origin S09` | Start the offline demo at Tottenville. |
 | `python3 -m tools.simulate --once` | Fetch one live set, print the feed status and exit. |
 | `python3 -m tools.simulate --replay artifacts/standalone/probe` | Use recorded `.pb` files. Freeze feed time but continue the animations. |
 
 Use `--port` to select another port. Use `--atlas` to select another calibration directory. All browser tabs on the same server share one set of controls. Simulator changes last until the server stops.
+
+## Startup wave
+
+**Startup station** defaults to Harlem–148 St on the 3 (`301`). Select any station, or choose **Random station on each start** to pick a different station on each launch. To distinguish stations that share an LED, search by station name or parent stop ID and select **Start at** for the exact stop. For example, Court Sq on the G (`G22`) and the 7 (`719`) share a light but have different connections. The startup station is independent of **Home**.
+
+- On startup and wake, the first LED lights alone. The wave follows directed service patterns and branches at permitted transfers. After the last station lights, the colors fade into the train display or the loop that was active before power-off.
+- Select **Play wave** to replay from the current origin. Manual playback returns to trains. Selecting another effect interrupts the wave immediately.
+- Use `--origin` with the simulator or image builder. Supply a three-character parent stop ID or `Random`. The device saves later changes to its display preferences.
+
+The board computes the order locally. It uses the static service patterns and explicit parent-stop links in [GTFS transfers.txt](https://gtfs.org/documentation/schedule/reference/#transferstxt), not LED proximity, live service changes or a trip planner. A shared LED never creates a transfer. To reach Staten Island Railway, it models the [Staten Island Ferry](https://www.nyc.gov/html/dot/html/ferrybus/sif-traveler-info.shtml) between Whitehall Terminal and St. George as a separate passenger connection. Timing is for the animation, not a journey estimate.
 
 ## Display behavior
 
@@ -41,6 +53,8 @@ Use `--port` to select another port. Use `--atlas` to select another calibration
 - The initial Home origin is example stop `225`, not a detected address. Select a station in the simulator to change the origin. Use `--home` when you build a provisioned device image.
 
 ## Data source and limits
+
+When **Power** is off, the board clears the LEDs once and stops making MTA requests. A request already sent can finish. The controls and optional MQTT connection stay available. When you turn the display back on, polling resumes during the startup wave. The simulator follows the same rules. Closing a browser tab does not turn off the server.
 
 The application reads [MTA subway GTFS-Realtime v2 feeds](https://api.mta.info/), including Staten Island Railway. It makes one HTTPS request at a time. The quiet period after each request is 1.25 seconds for Fast, 2.5 seconds for Standard and 5 seconds for Slow. These are application settings, not an MTA quota. Do not run multiple live pollers for the same display.
 
@@ -60,7 +74,8 @@ The repository does not contain a board photo, MTA snapshots, vendor firmware or
 | --- | --- |
 | `gtfs-to-led.json` | `reference.width`, `reference.height`, `leds` with `led` and `xy_px` pairs, and `stop_to_led` indexed by parent and platform ID |
 | `station-leds.csv` | `led,parent_stop_id,stop_name,daytime_routes,borough,line` with one row per parent stop |
-| `services.json` | Array of `[route_id, ordered_parent_stop_ids, frequency]` rows for animation paths and demo traffic |
+| `services.json` | Array of `[route_id, ordered_parent_stop_ids, frequency]` rows. Include each directed trip pattern, not just a list of stops on each line. |
+| `transfers.txt` | Parent-stop transfer rules from the matching [MTA subway GTFS schedule](https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip). Use the original CSV header. |
 | `board-photo.png` | Simulator only. The coordinate system must match the reference image. |
 
 The loader checks 464 LEDs, 496 parent stops and both platforms for each parent. It checks each lookup against the compact `stations.dat` file. A fresh clone can run the synthetic tests without these files, but it cannot simulate this board or build an image without the calibration.
@@ -77,12 +92,12 @@ For an offline check, run:
 uv run --no-project --python 3.13 --with littlefs-python==0.19.2 python -m tools.build_standalone --mpy-cross /path/to/mpy-cross
 ```
 
-The tool writes `vfs.bin` and `SHA256SUMS` under `artifacts/standalone/nyc-*/`. This image has no credentials. It runs Comets without Wi-Fi and lights a blue rear indicator. It never presents simulated trains as live data.
+The tool writes `vfs.bin` and `SHA256SUMS` under `artifacts/standalone/nyc-*/`. This image has no credentials. It plays the startup wave, then runs Comets without Wi-Fi and lights a blue rear indicator. It never presents simulated trains as live data.
 
 For a private network image, use an interactive terminal. Replace `225` with the three-character parent stop ID for the Home effect:
 
 ```sh
-uv run --no-project --python 3.13 --with littlefs-python==0.19.2 python -m tools.build_standalone --mpy-cross /path/to/mpy-cross --provision --home 225
+uv run --no-project --python 3.13 --with littlefs-python==0.19.2 python -m tools.build_standalone --mpy-cross /path/to/mpy-cross --provision --home 225 --origin 301
 ```
 
 The tool prompts for Wi-Fi credentials and an optional MQTT broker. Leave the broker blank for a standalone display. A provisioned image contains **plaintext credentials** in `local.json`. Keep it outside version control. The output directory is `~/Library/Application Support/Metroboard/Images.noindex/` on macOS or `~/.local/share/Metroboard/Images.noindex/` on other hosts. Rebuild the private image to change the connection settings.
@@ -101,7 +116,9 @@ The device synchronizes its clock before it starts verified HTTPS. DNS and clock
 
 Use a trusted private LAN. The client uses plaintext MQTT 3.1.1, not TLS. Use a separate broker account and a unique device ID. The default ID is `metroboard_nyc`. The broker must permit the device to publish discovery, state and availability and to subscribe to its command topics.
 
-With [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/) enabled, the device advertises one [light](https://www.home-assistant.io/integrations/light.mqtt/) for power and brightness and five [selects](https://www.home-assistant.io/integrations/select.mqtt/) for color, route, direction, motion and effect. Discovery, state and availability are retained. Send commands without retention at QoS 0.
+With [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/) enabled, the device advertises one [light](https://www.home-assistant.io/integrations/light.mqtt/) for power and brightness and six [selects](https://www.home-assistant.io/integrations/select.mqtt/) for color, route, direction, motion, effect and startup station. Discovery, state and availability are retained. Send commands without retention at QoS 0.
+
+**Startup station** offers named stops and `Random`. The MQTT topic `metroboard/metroboard_nyc/set/origin` accepts the exact option label, the parent stop ID or `Random`. To replay the wave while the board is on, send `Transfer wave` to `metroboard/metroboard_nyc/set/effect`.
 
 For example, an arrival automation can send these commands in order with the default ID:
 
@@ -119,5 +136,7 @@ Run the synthetic tests with `python3 -m unittest discover -s tests -v`. To comp
 ```sh
 GTFS_CAPTURES=artifacts/standalone/probe uv run --no-project --python 3.13 --with gtfs-realtime-bindings==3.0.0 python -m unittest discover -s tests -v
 ```
+
+To check every origin, run `NYC_ATLAS=artifacts/standalone/atlas python3 -m unittest discover -s tests -p test_wave.py -v`. This compares the compact routing algorithm with an independent shortest-path calculation on the uncompressed trip patterns. It also checks that every station starts on the correct light, fills the entire board and returns to trains.
 
 These tests do not connect to a board, a live broker or Home Assistant.

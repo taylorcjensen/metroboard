@@ -1,10 +1,13 @@
 """Compact local calibration. Parents are sorted 3-byte ASCII keys + LE16 LED."""
 from array import array
 
+from .lights import PALETTE
+from .wave import Network
+
 
 def _read(f, size):
     b = f.read(size)
-    if not b or len(b) != size:
+    if b is None or len(b) != size:
         raise ValueError("short atlas")
     return b
 
@@ -16,7 +19,8 @@ def _number(f):
 
 class Atlas:
     def __init__(self, f):
-        if _read(f, 4) != b"NYC1":
+        version = _read(f, 4)
+        if version not in (b"NYC1", b"NYC2"):
             raise ValueError("atlas version")
         self.size = _number(f)
         parents = _number(f)
@@ -39,6 +43,12 @@ class Atlas:
             if max(path) >= self.size:
                 raise ValueError("bad path")
             self.paths.append(path)
+        self.network = None
+        if version == b"NYC2":
+            primary = _read(f, parents)
+            rides = array("H", _read(f, 2 * _number(f)))
+            walks = array("H", _read(f, 2 * _number(f)))
+            self.network = Network(primary, rides, walks, max(PALETTE.values()) + 1)
         if f.read(1):
             raise ValueError("trailing atlas data")
 

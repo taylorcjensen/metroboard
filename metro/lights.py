@@ -3,6 +3,8 @@
 from array import array
 from math import sqrt
 
+from .wave import DISSOLVE, WAVE
+
 
 DURATIONS = {"Home": 4800, "Express": 5600, "Ripple": 5200}
 
@@ -13,7 +15,10 @@ _WARM = (255, 155, 76)
 _COLORS = ((255, 8, 4), (0, 195, 60), (196, 12, 203), (0, 62, 255),
            (255, 62, 0), (125, 230, 12), (150, 48, 9), (154, 180, 194),
            (255, 182, 0), (110, 110, 110), (0, 119, 244), _WARM)
-_BITS = {route: 1 << (2 * i) for i, group in enumerate(_GROUPS) for route in group.split()}
+PALETTE = {route: i for i, group in enumerate(_GROUPS) for route in group.split()}
+_BITS = {route: 1 << (2 * i) for route, i in PALETTE.items()}
+# Keep even the gray and brown branches visible on a current-limited panel.
+_HEADS = tuple(tuple(v * 255 // max(c) for v in c) for c in _COLORS)
 _HOLDS = sum(1 << (2 * i) for i in range(len(_GROUPS)))
 _WHITE_BIT = 1 << (2 * len(_GROUPS))
 _FADE = 300
@@ -72,6 +77,7 @@ class Renderer:
         self.brightness = None
         self.last = 0
         self.in_effect = False
+        self.dark = True
         self.style = None
 
     def update(self, indications):
@@ -256,16 +262,58 @@ class Renderer:
                 buf[j + 1] = mint * mint >> 8
                 buf[j + 2] = 12 + (mint >> 2) + (violet * 11 >> 4)
 
-    def draw(self, now_ms, settings, effect_ms, floor=0):
+    def blank(self):
+        if not self.dark:
+            for j in range(len(self.frame)):
+                self.frame[j] = 0
+            self.dark = True
+        return self.frame
+
+    def _spread(self, wave, t):
+        # A bright front leaves a steady, softer route color behind. Dissolve
+        # directly into the currently rendered trains/loop, never via black.
+        buf = self.frame
+        mix = _EASE[min(255, max(0, t - wave.full) * 255 // DISSOLVE)]
+        for i, when in enumerate(wave.at):
+            j = 3 * i
+            age = t - when
+            if age < 0:
+                buf[j] = buf[j+1] = buf[j+2] = 0
+                continue
+            rgb = _HEADS[wave.hue[i]]
+            if age < 110 and when:
+                level = _EASE[age * 255 // 110]
+            elif age < 210:
+                level = 255
+            else:
+                level = 146 + (109 * _EASE[max(0, 255 - (age - 210) // 2)] // 255)
+            if not mix:
+                _put(buf, j, rgb, level)
+            else:
+                for k in range(3):
+                    base = rgb[k] * level // 255
+                    buf[j+k] = base + ((buf[j+k] - base) * mix + 127) // 255
+
+    def draw(self, now_ms, settings, effect_ms, floor=0, wave=None, resume=None):
         """Return the same mutable RGB buffer each frame. Caller owns selection."""
         buf = self.frame
         effect = settings['effect']
-        brightness = settings['brightness'] if settings['power'] else 0
+        if not settings['power']:
+            return self.blank()
+        self.dark = False
+        brightness = settings['brightness']
+        spread = effect == WAVE
+        age = effect_ms
+        if spread and age >= wave.full:
+            effect = resume
+            effect_ms = age - wave.duration
         # Map the physical slider before pulsing and one-shot fades. Otherwise
         # low settings quantize every channel to zero on a current-limited strip.
         if floor and brightness:
             brightness = floor + (255 - floor) * brightness // 255
-        if effect == 'Normal (Trains)':
+        if effect == WAVE:
+            self.in_effect = True
+        elif effect == 'Normal (Trains)':
             self._trains((now_ms - self.last) & _MASK, settings)
             self.last = now_ms
             self.in_effect = False
@@ -280,6 +328,8 @@ class Renderer:
                 self._race(effect == 'Express', effect_ms)
             else:
                 self._sky(effect, effect_ms)
+        if spread:
+            self._spread(wave, age)
         if brightness != 255:
             lut = self.dimmer
             if self.brightness != brightness:

@@ -64,6 +64,10 @@ function draw() {
 }
 
 async function pollFrame() {
+  if (state && !state.values.power) {
+    setTimeout(pollFrame, 160);
+    return;
+  }
   const start = performance.now();
   let delay = 40;
   try {
@@ -233,11 +237,14 @@ function setupNavigation() {
 
 function updateHome() {
   const current = point(state?.values.home);
-  $('home').textContent = current ? `${names(current)} · LED ${current.led}` : 'No home station';
+  $('home').textContent = current ? `Home: ${names(current)} · LED ${current.led}` : 'No home station';
   $('home').disabled = !current;
   const stop = homeStop;
   $('setHome').hidden = !stop || selected === current;
+  $('setOrigin').hidden = !stop || state.values.origin === stop.id;
   if (stop) {
+    $('setOrigin').textContent = `Start at ${stop.name} · ${stop.id} (${stop.routes})`;
+    $('setOrigin').onclick = () => control('origin', stop.id);
     $('setHome').textContent = `Set ${stop.name} as home`;
     $('setHome').onclick = () => control('home', stop.id);
   }
@@ -250,23 +257,21 @@ function search() {
   if (!query) return;
   const exact = query.match(/^(?:led\s*#?|#)\s*(\d+)$/);
   const words = query.split(/[^a-z0-9]+/).filter(Boolean);
-  for (const p of map.leds) {
-    const detail = p.stops.map(s => `${s.borough} · ${s.routes} · ${s.line} · ${s.id}`).join(' / ');
-    const text = `${names(p)} ${detail} ${p.led}`.toLowerCase();
+  for (const {p, s} of stations) {
+    const detail = `${s.borough} · ${s.routes} · ${s.line} · ${s.id}`;
+    const text = `${s.name} ${detail} ${p.led}`.toLowerCase();
     if (exact ? p.led !== Number(exact[1]) : !words.every(word => text.includes(word))) continue;
     const button = document.createElement('button');
-    button.textContent = `${names(p)} · LED ${p.led}`;
+    button.textContent = `${s.name} · LED ${p.led}`;
     const small = document.createElement('small');
     small.textContent = detail;
     button.append(small);
     button.onclick = () => {
-      const preferred = p.stops.find(s => map.options.home.includes(s.id) &&
-        (s.id.toLowerCase() === query || s.name.toLowerCase().includes(query)));
-      select(p, preferred);
+      select(p, s);
       magnify(4,p);
       $('search').value = '';
       results.replaceChildren();
-      ($('setHome').hidden ? $('home') : $('setHome')).focus();
+      (!$('setOrigin').hidden ? $('setOrigin') : $('setHome').hidden ? $('home') : $('setHome')).focus();
     };
     results.append(button);
   }
@@ -280,7 +285,16 @@ function showLevel() {
   $('level').value = `${Math.max(1, Math.round($('brightness').value / 255 * 100))}%`;
 }
 
+const stations = [];
 function setupControls() {
+  for (const p of map.leds) for (const s of p.stops) stations.push({p, s});
+  stations.sort((a,b) => a.s.name.localeCompare(b.s.name, 'en', {numeric:true}));
+  $('origin').add(new Option('Random station on each start', 'Random'));
+  for (const {s} of stations) {
+    $('origin').add(new Option(`${s.name} · ${s.routes} · ${s.id}`, s.id));
+  }
+  $('origin').onchange = e => control('origin', e.target.value);
+  $('replay').onclick = () => control('effect','Transfer wave');
   for (const [field,label] of Object.entries({color:'Color', motion:'Motion', direction:'Direction', effect:'Effect'})) {
     const group = $(field);
     group.setAttribute('role','radiogroup');
@@ -328,6 +342,11 @@ function render(next) {
     showLevel();
   }
   $('route').value = values.route;
+  $('origin').value = values.origin;
+  $('replay').disabled = !values.power;
+  const source = state.wave_origin && stations.find(({s}) => s.id === state.wave_origin)?.s;
+  $('waveNote').textContent = source ? `Spreading from ${source.name} · ${source.routes}` :
+    'On startup and wake, the wave follows service and transfer connections.';
   $('three').setAttribute('aria-pressed', String(values.route === '3'));
   for (const radio of document.querySelectorAll('.choice input')) {
     radio.checked = radio.value === values[radio.name];
@@ -351,6 +370,14 @@ function render(next) {
     return row;
   }));
   if (!feeds.length) $('feeds').textContent = 'No active MTA feeds';
+  if (!values.power) {
+    frame = null;
+    warn('frame');
+    $('mode').textContent = 'Off';
+    $('mode').className = '';
+    $('count').textContent = 'Paused';
+    $('feeds').textContent = 'Display off · no MTA polling';
+  }
   track();
   updateHome();
   inspect();

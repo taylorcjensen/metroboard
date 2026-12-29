@@ -28,6 +28,8 @@ gtfs-to-led.json
 station-leds.csv
 board-photo.png
 services.json
+transfers.txt
+origins.json
 *.pb
 linemaps.json
 colormaps.json

@@ -72,6 +72,9 @@ button:hover:enabled, .choice:hover span, select:hover { background: #343531; bo
 #three b { color: white; background: #d72d27; height: 22px; width: 22px; font-size: 16px }
 #effect { grid-auto-flow: row; grid-template-columns: repeat(3,1fr) }
 #effect span { font-size: 13px }
+#effect .choice:last-child { grid-column: 1 / -1 }
+#origin { width: 100%; text-overflow: ellipsis }
+#replay, #setOrigin { color: var(--gold) }
 p, footer, #count { color: var(--dim); font-size: 13px; margin: 0 }
 #search { font-size: 16px; width: 100% }
 #home { text-align: left; color: var(--gold) }

@@ -29,6 +29,8 @@ def save(state):
 
 
 def restore(control, config):
+    if "origin" in config and not control.change("origin", config["origin"]):
+        raise ValueError("unknown startup origin")
     if not control.change("home", config.get("home", control.home_name())):
         raise ValueError("unknown home")
     try:
@@ -130,7 +132,8 @@ async def frames(board, panel, watchdog, configured):
             if board.errors:
                 print("NYC: feed errors", board.errors)
             log, peak, gap, count = start, 0, 0, 0
-        await asyncio.sleep_ms(max(1, 40 - duration))
+        target = 40 if board.control.values["power"] else 70
+        await asyncio.sleep_ms(max(1, target - duration))
 
 
 async def run():
@@ -148,7 +151,7 @@ async def run():
     restore(board.control, config)
     if not config:
         # The credential-free test image never joins Wi-Fi or fakes live trains.
-        board.control.change("effect", "Comets")
+        board.control.resume = "Comets"
         print("NYC: offline bench mode")
     gc.collect()
     # Collect transient decoding objects before waiting for a failed allocation.

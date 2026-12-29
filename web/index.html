@@ -57,14 +57,22 @@
         <select id="route"></select>
         <div id="direction"></div>
         <hr>
+        <div class="row">
+          <h2><label for="origin">Startup station</label></h2>
+          <button id="replay">Play wave</button>
+        </div>
+        <select id="origin"></select>
+        <p id="waveNote"></p>
+        <hr>
         <h2>Effects</h2>
         <div id="effect"></div>
         <p id="effectNote">Home sends a warm wave from your station. Home, Express and Ripple play once, then return to trains.</p>
         <hr>
-        <h2><label for="search">Home station</label></h2>
+        <h2><label for="search">Station search</label></h2>
         <button id="home" title="Inspect current home station"></button>
         <input id="search" type="search" placeholder="Station, stop ID or LED #" autocomplete="off" spellcheck="false">
         <div id="results"></div>
+        <button id="setOrigin" hidden></button>
         <button id="setHome" hidden></button>
       </fieldset>
       <footer>Data obtained from MTA · Local, unofficial display</footer>

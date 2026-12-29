@@ -95,9 +95,15 @@ async def response(reader, decoder):
 async def fetch(board, name, context, host=HOST):
     if name not in FEEDS:
         raise ValueError("unknown feed")
+    if not board.control.values["power"]:
+        return
     path = BASE + ("" if name == "irt" else "-" + name)
     reader, writer = await asyncio.open_connection(host, 443, ssl=context, server_hostname=host)
     try:
+        # Power can change during DNS, TCP or TLS setup. Do not issue a GET
+        # in that case. A GET already sent may finish its bounded response.
+        if not board.control.values["power"]:
+            return
         writer.write(("GET " + path + " HTTP/1.1\r\nHost: " + host +
                       "\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n").encode())
         await writer.drain()
@@ -113,8 +119,13 @@ async def poll(board, context, host=HOST, online=None, once=False):
     """One transfer at a time. Enforce a global quiet period even after errors."""
     while True:
         for name in FEEDS:
-            while online and not online():
-                await asyncio.sleep(1)
+            while not board.control.values["power"] or (online and not online()):
+                if not board.control.values["power"]:
+                    if once:
+                        return
+                    await board.control.awake.wait()
+                else:
+                    await asyncio.sleep(1)
             gc.collect()
             try:
                 await asyncio.wait_for(fetch(board, name, context, host), 18)

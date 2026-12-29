@@ -8,6 +8,7 @@ from pathlib import Path
 from metro.core import Board, FEEDS
 from metro.fetch import poll, trust, unix
 from metro.gtfs import Decoder
+from metro.wave import WAVE
 from tools.local_atlas import DEFAULT, ROOT, load
 
 
@@ -20,9 +21,11 @@ def _tick():
 
 
 class Simulator:
-    def __init__(self, folder=DEFAULT, replay=None, demo=False):
+    def __init__(self, folder=DEFAULT, replay=None, demo=False, origin=None):
         atlas, _, panel = load(folder)
         self.board = Board(atlas, inspect=True)
+        if origin is not None and not self.board.control.change("origin", origin):
+            raise ValueError("invalid startup station")
         panel["options"] = dict(self.board.control.options,
                                 home=[atlas.parent(i) for i in range(atlas.count)])
         self.assets = {"/api/map": ("application/json", _json(panel)),
@@ -34,6 +37,7 @@ class Simulator:
         self.mode = "demo" if demo else ("replay" if replay else "live")
         self.frozen = None
         self.start = _tick()
+        self.viewed = asyncio.Event()
         self.demo_step = -1
         if replay:
             for name in FEEDS:
@@ -78,17 +82,24 @@ class Simulator:
 
     def render(self):
         ms = _tick() - self.start
-        if self.mode == "demo" and ms // 3200 != self.demo_step:
+        if self.mode == "demo" and self.board.control.values["power"] and ms // 3200 != self.demo_step:
             self.demo(ms // 3200)
         self.frame = bytes(self.board.draw(ms, self.frozen or unix()))
 
     async def animate(self):
+        # The first viewer sees the origin even if the server started hours ago.
+        await self.viewed.wait()
         while True:
-            self.render()
+            await self.board.control.awake.wait()
+            if self.board.control.values["power"]:
+                self.render()
             await asyncio.sleep(1 / 30)
 
     def state(self):
         board, now = self.board, self.frozen or unix()
+        if not board.control.values["power"]:
+            return dict(values=board.control.values, revision=board.control.revision, mode=self.mode,
+                        trains=[], feeds=[], visible=0, wave_origin=None)
         board.refresh(now)
         trains, feeds = [], []
         for name in FEEDS:
@@ -107,13 +118,19 @@ class Simulator:
                                    stop=board.atlas.parent(key >> 1) + d, moving=moving,
                                    trip=trip, date=date, timestamp=seen, sequence=sequence))
         return dict(values=board.control.values, revision=board.control.revision, mode=self.mode,
-                    feeds=feeds, trains=trains, visible=len(trains))
+                    feeds=feeds, trains=trains, visible=len(trains),
+                    wave_origin=board.control.wave.origin if board.control.values["effect"] == WAVE else None)
 
     def route(self, method, path, data):
         if method == "GET":
             if path in self.assets:
                 return self.assets[path]
             if path == "/api/frame":
+                if not self.viewed.is_set():
+                    self.start = _tick()
+                    self.board.control.start = 0
+                    self.viewed.set()
+                    self.render()
                 return "application/octet-stream", self.frame
             if path == "/api/state":
                 return "application/json", _json(self.state())
@@ -173,7 +190,7 @@ class Simulator:
 
 
 async def main(args):
-    sim = Simulator(args.atlas, args.replay, args.demo)
+    sim = Simulator(args.atlas, args.replay, args.demo, args.origin)
     if args.once:
         if sim.mode == "live":
             await poll(sim.board, trust(), once=True)
@@ -188,7 +205,10 @@ async def main(args):
           (sim.mode, server.sockets[0].getsockname()[1]), flush=True)
     jobs = [sim.animate(), server.serve_forever()]
     if sim.mode == "live":
-        jobs.append(poll(sim.board, trust()))
+        async def live():
+            await sim.viewed.wait()
+            await poll(sim.board, trust())
+        jobs.append(live())
     async with server:
         await asyncio.gather(*jobs)
 
@@ -200,6 +220,7 @@ if __name__ == "__main__":
     mode.add_argument("--demo", action="store_true", help="synthetic trains; no network")
     parser.add_argument("--once", action="store_true", help="print health once, without a server")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--origin", help="startup parent stop ID or Random")
     parser.add_argument("--atlas", type=Path, default=DEFAULT)
     try:
         asyncio.run(main(parser.parse_args()))
