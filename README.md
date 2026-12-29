@@ -2,9 +2,14 @@
 
 [![CI](https://github.com/taylorcjensen/metroboard/actions/workflows/ci.yml/badge.svg)](https://github.com/taylorcjensen/metroboard/actions/workflows/ci.yml)
 
-An independent project for Metroboard display changes and future Home Assistant controls. **Peak Hold** smooths live train animations on the NYC board. The tools build and test files locally. They do not connect to the board or install modifications.
+Two independent options for the NYC Metroboard:
 
-## Use your own firmware
+- **[Standalone NYC](STANDALONE.md)** uses MTA feeds, a private station calibration and the same renderer in the browser simulator and on MicroPython. It includes optional Home Assistant controls over MQTT. The application image replaces the board filesystem. It has not been tested on the physical ESP32-C3.
+- **Peak Hold** changes the train animation in the original application. It keeps the original data source and requires the files described below.
+
+Neither build tool connects to the board or writes to flash. Do not combine the two builds.
+
+## Use your own firmware for Peak Hold
 
 **Put the application files from your Metroboard in `firmware/` at the root of this checkout.** Git ignores this directory. It is not in a fresh clone. Keep your original backup outside the checkout. A full backup can contain Wi-Fi credentials and device keys.
 
@@ -106,7 +111,7 @@ The check runs the supplied startup function and train loop with a simulated LED
 python3 -m unittest discover -s tests -v
 ```
 
-GitHub Actions checks the tracked files and runs the tests on every push and pull request. The tests create synthetic inputs. You do not need a board or a backup to run them.
+GitHub Actions checks the tracked files and runs the tests with Python 3.13 on every push and pull request. The default tests use synthetic inputs. They do not need a board, a backup or a live connection. See [Standalone NYC](STANDALONE.md#checks) for the optional comparison with recorded MTA feeds.
 
 ## License
 

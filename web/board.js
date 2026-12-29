@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id);
 const viewport = $('viewport'), board = $('board');
 const lights = $('lights').getContext('2d');
 const faults = new Map();
-let map, state, selected, hovered, frame, homeStop;
+let map, state, selected, hovered, frame, homeStop, following;
 let zoom = 1, scale = 1, left = 0, topEdge = 0, drag;
 
 function warn(key, message) {
@@ -48,13 +48,12 @@ function setupPhoto() {
 function draw() {
   lights.clearRect(0, 0, map.width, map.height);
   if (!frame || !state?.values.power) return;
-  const brightness = Number($('brightness').value) / 255;
   for (const {led, xy: [x,y]} of map.leds) {
     const i = led * 3, r = frame[i], g = frame[i+1], b = frame[i+2];
     const peak = Math.max(r, g, b);
-    if (!peak || !brightness) continue;
+    if (!peak) continue;
     const rgb = [r,g,b].map(v => Math.round(v * 255 / peak)).join(',');
-    lights.globalAlpha = Math.sqrt(brightness * peak / 255);
+    lights.globalAlpha = Math.sqrt(peak / 255);
     const glow = lights.createRadialGradient(x,y,4,x,y,18);
     glow.addColorStop(0, `rgba(${rgb},.85)`);
     glow.addColorStop(1, `rgba(${rgb},0)`);
@@ -88,13 +87,13 @@ function positionMarker(p) {
   $('marker').hidden = !p;
   if (!p) return;
   Object.assign($('marker').style, {
-    left: `${p.xy[0]}px`, top: `${p.xy[1]}px`, width: `22px`,
-    transform: `translate(-50%,-50%) scale(${Math.max(1,scale) / scale})`
+    left: `${p.xy[0] * scale}px`, top: `${p.xy[1] * scale}px`, width: `22px`,
+    transform: `translate(-50%,-50%) scale(${Math.max(1,scale)})`
   });
 }
 
 function inspect() {
-  const p = hovered || selected;
+  const p = following ? selected : hovered || selected;
   positionMarker(p);
   $('locate').hidden = !selected;
   if (!p) {
@@ -104,7 +103,7 @@ function inspect() {
   const trains = state?.trains.filter(t => t.led === p.led) || [];
   const service = p.stops.map(s => `${s.borough} · ${s.routes}`).join(' / ');
   const status = trains.map(t => `${t.route} ${direction(t.direction)} · ${t.moving ? 'moving' : 'stopped'}`);
-  const text = [names(p), `LED ${p.led}`, service, status.join('  /  ') || 'No trains reported'];
+  const text = [names(p), `LED ${p.led}`, service, status.join('  /  ') || 'No matching trains'];
   if ($('station').dataset.last === JSON.stringify(text) && $('station').firstElementChild) return;
   $('station').dataset.last = JSON.stringify(text);
   $('station').replaceChildren(...text.map((s,i) => {
@@ -114,10 +113,51 @@ function inspect() {
   }));
 }
 
+// Track the exact reported trip, not the next train of the same color.
+const tripKey = t => JSON.stringify([t.route, t.date, t.trip]);
+
+function track() {
+  const box = $('trips');
+  const match = following && state.trains.find(t => tripKey(t) === tripKey(following));
+  if (following) {
+    const next = match ? point(match.led) : null;
+    if (next && next !== selected && zoom > 1) magnify(zoom, next);
+    selected = next;
+    homeStop = next?.stops.find(s => s.id === match.stop.slice(0,3));
+  }
+  const candidates = selected ? state.trains.filter(t => t.led === selected.led) : [];
+  const tag = JSON.stringify([following && tripKey(following), match?.stop, candidates.map(tripKey)]);
+  if (box.dataset.tag === tag) return;
+  box.dataset.tag = tag;
+  box.replaceChildren();
+  box.hidden = !following && !candidates.length;
+  if (following) {
+    const label = document.createElement('span'), stop = document.createElement('button');
+    const note = match ? match.stop : 'not in current selection or feed';
+    label.textContent = `Following ${following.route} · ${following.trip} · ${note}`;
+    stop.textContent = 'Stop following';
+    stop.onclick = () => select(selected, homeStop);
+    box.append(label, stop);
+    return;
+  }
+  for (const t of candidates) {
+    const button = document.createElement('button');
+    button.textContent = `Follow ${t.route} ${direction(t.direction)} · ${t.trip}`;
+    button.onclick = () => {
+      following = t;
+      hovered = null;
+      render(state);
+    };
+    box.append(button);
+  }
+}
+
 function select(p, preferred) {
+  following = null;
   selected = p;
   homeStop = preferred || p?.stops.find(s => map.options.home.includes(s.id));
   hovered = null;
+  track();
   inspect();
   updateHome();
 }
@@ -134,7 +174,7 @@ function layout() {
   viewport.classList.toggle('enlarged', zoom > 1);
   $('minus').disabled = $('reset').disabled = zoom === 1;
   $('plus').disabled = zoom === 6;
-  positionMarker(hovered || selected);
+  positionMarker(following ? selected : hovered || selected);
 }
 
 function magnify(next, target) {
@@ -237,7 +277,7 @@ let adjusting = false, pending = 0, generation = 0;
 let writes = Promise.resolve();
 
 function showLevel() {
-  $('level').value = `${Math.round($('brightness').value / 255 * 100)}%`;
+  $('level').value = `${Math.max(1, Math.round($('brightness').value / 255 * 100))}%`;
 }
 
 function setupControls() {
@@ -292,18 +332,26 @@ function render(next) {
   for (const radio of document.querySelectorAll('.choice input')) {
     radio.checked = radio.value === values[radio.name];
   }
-  const stale = feeds.filter(f => f.stale || f.age > 60);
-  $('mode').textContent = mode[0].toUpperCase() + mode.slice(1) + (stale.length ? ' · Stale' : '');
-  $('mode').className = stale.length ? '' : mode;
+  const stale = feeds.filter(f => f.stale && f.age !== null);
+  const loading = mode === 'live' && feeds.some(f => f.age === null);
+  $('mode').textContent = loading ? (feeds.some(f => f.error) ? 'Partial' : 'Connecting') :
+    mode[0].toUpperCase() + mode.slice(1) + (stale.length ? ' · Stale' : '');
+  $('mode').className = stale.length || loading ? '' : mode;
   $('count').textContent = `${visible} train${visible === 1 ? '' : 's'}`;
-  warn('stale', stale.length ? `Stale MTA data: ${stale.map(f => f.id).join(', ')}. Positions may be outdated.` : '');
+  const missing = feeds.filter(f => f.age === null && f.error);
+  warn('stale', stale.length ? `MTA data over a minute old: ${stale.map(f => f.id).join(', ')}. Positions hidden.` : '');
+  warn('failed', missing.length ? `Feed unavailable: ${missing.map(f => f.id).join(', ')}.` : '');
+  warn('offline', mode === 'replay' ? 'Recorded snapshot — not live.' : mode === 'demo' ? 'Simulated trains — not live.' : '');
   $('feeds').replaceChildren(...feeds.map(f => {
     const row = document.createElement('div');
-    const age = f.age === null ? 'no data' : `${Math.round(f.age)}s ago`;
-    row.textContent = `${f.id} · ${f.vehicles} vehicles · ${age}${f.error ? ' · '+f.error : ''}`;
+    const age = f.age === null ? 'no data' : mode === 'replay' ? 'snapshot' : `${Math.round(f.age)}s ago`;
+    const service = f.id === 'irt' ? '1–7 / GS' : f.id.toUpperCase();
+    const skipped = f.unplaced ? ' · ' + f.unplaced + ' unplaced' : '';
+    row.textContent = `${service} · ${f.vehicles} reports · ${age}${skipped}${f.error ? ' · '+f.error : ''}`;
     return row;
   }));
   if (!feeds.length) $('feeds').textContent = 'No active MTA feeds';
+  track();
   updateHome();
   inspect();
   draw();

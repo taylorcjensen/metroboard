@@ -18,6 +18,17 @@ device_secret.json
 factory_info.json
 config.json
 config.json.default
+local.json
+nyc.json
+nyc.tmp
+nyc.failed
+stations.dat
+mta.der
+gtfs-to-led.json
+station-leds.csv
+board-photo.png
+services.json
+*.pb
 linemaps.json
 colormaps.json
 leakgroups.json

@@ -44,6 +44,9 @@ main { display: grid; grid-template-columns: minmax(0,1fr) clamp(345px,32vw,415p
 #station strong { color: var(--ink); font-size: 17px }
 #station small { margin-left: 8px; color: var(--gold); font: 12px ui-monospace, monospace }
 #locate { flex: none }
+#trips:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px }
+#trips button { font-size: 13px; min-height: 36px }
+#trips span { color: var(--dim); font-size: 13px; overflow-wrap: anywhere }
 fieldset { border: none; margin: 0; padding: 0; min-width: 0 }
 aside, #controls > * { min-width: 0 }
 #controls { display: grid; gap: 12px; grid-template-columns: minmax(0,1fr) }

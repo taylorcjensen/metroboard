@@ -1,0 +1,163 @@
+"""ESP32-C3 standalone tasks. No dependence on the factory application."""
+import asyncio
+import gc
+import json
+import os
+import time
+
+from .atlas import Atlas
+from .core import Board, FEEDS, TICK_MASK
+from .fetch import poll, trust, unix
+from .panel import Panel, PINS, PIXELS, INDICATORS, DIM_FLOOR
+
+
+def _read(path, missing=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except OSError as exc:
+        if exc.args[0] == 2:
+            return missing
+        raise
+
+
+def save(state):
+    # Only display preferences. No connection settings or effect playback state.
+    with open("nyc.tmp", "w") as f:
+        json.dump(state, f)
+    os.rename("nyc.tmp", "nyc.json")
+
+
+def restore(control, config):
+    if not control.change("home", config.get("home", control.home_name())):
+        raise ValueError("unknown home")
+    try:
+        state = _read("nyc.json", {})
+        if isinstance(state, dict):
+            for key in control.saved():
+                if key in state:
+                    control.change(key, state[key])
+    except (ValueError, OSError, TypeError):
+        print("NYC: preferences unavailable")
+
+
+async def settings(control):
+    # Coalesce slider changes and avoid flash writes on effect launches.
+    saved = control.saved()
+    revision = control.revision
+    while True:
+        await asyncio.sleep(5)
+        if revision == control.revision:
+            continue
+        revision = control.revision
+        await asyncio.sleep(10)
+        if revision != control.revision:
+            revision = -1
+            continue
+        latest = control.saved()
+        if latest != saved:
+            try:
+                save(latest)
+                saved = latest
+            except OSError:
+                print("NYC: could not save preferences")
+
+
+async def network_tasks(board, config):
+    import network
+    import ntptime
+    wlan = network.WLAN(network.WLAN.IF_STA)
+    wlan.active(True)
+    wlan.config(reconnects=3)
+    context = trust("mta.der")
+    # Do not start any TLS connection until the clock has been set.
+    ready = False
+    feed_task = mqtt_task = None
+    synced = 0
+    while True:
+        if not wlan.isconnected():
+            ready = False
+            try:
+                wlan.connect(config["ssid"], config["password"])
+            except OSError:
+                pass
+            for _ in range(20):
+                await asyncio.sleep(1)
+                if wlan.isconnected():
+                    break
+            if not wlan.isconnected():
+                await asyncio.sleep(10)
+                continue
+        if config.get("mqtt") and mqtt_task is None:
+            from . import broker
+            mqtt_task = asyncio.create_task(broker.run(config["mqtt"], board.control))
+        if not ready or unix() - synced > 86400:
+            try:
+                ntptime.settime()
+                synced = unix()
+                ready = True
+            except (OSError, ValueError, OverflowError):
+                await asyncio.sleep(30)
+                continue
+        if not feed_task:
+            feed_task = asyncio.create_task(poll(board, context,
+                online=lambda: ready and wlan.isconnected()))
+        if feed_task.done() or (mqtt_task and mqtt_task.done()):
+            raise RuntimeError("network task stopped")
+        await asyncio.sleep(3)
+
+
+async def frames(board, panel, watchdog, configured):
+    log = time.ticks_ms()
+    previous = log
+    peak, gap, count = 0, 0, 0
+    while True:
+        start = time.ticks_ms()
+        gap = max(gap, time.ticks_diff(start, previous))
+        previous = start
+        now = start & TICK_MASK
+        panel.buttons(now, board.control)
+        frame = board.draw(now, unix(), DIM_FLOOR)
+        status = 1 if not configured else 2 if len(board.active) != len(FEEDS) else 0
+        panel.show(frame, board.control.values, now, status)
+        watchdog.feed()
+        duration = time.ticks_diff(time.ticks_ms(), start)
+        peak = max(peak, duration)
+        count += 1
+        if time.ticks_diff(start, log) >= 30000:
+            print("NYC: feeds frames max-work-ms max-gap-ms free", len(board.active),
+                  count, peak, gap, gc.mem_free())
+            if board.errors:
+                print("NYC: feed errors", board.errors)
+            log, peak, gap, count = start, 0, 0, 0
+        await asyncio.sleep_ms(max(1, 40 - duration))
+
+
+async def run():
+    import machine
+    from neopixel import NeoPixel
+    Pin = machine.Pin
+    pins = [Pin(i, Pin.IN, Pin.PULL_UP) for i in PINS]
+    panel = Panel(NeoPixel(Pin(0), PIXELS + INDICATORS), pins)
+    with open("stations.dat", "rb") as f:
+        atlas = Atlas(f)
+    if atlas.size != PIXELS:
+        raise ValueError("wrong panel")
+    board = Board(atlas)
+    config = _read("local.json", {})
+    restore(board.control, config)
+    if not config:
+        # The credential-free test image never joins Wi-Fi or fakes live trains.
+        board.control.change("effect", "Comets")
+        print("NYC: offline bench mode")
+    gc.collect()
+    # Collect transient decoding objects before waiting for a failed allocation.
+    # Keep a contiguous region available for the next entity and TLS session.
+    if hasattr(gc, "threshold"):
+        gc.threshold(min(16384, max(4096, gc.mem_free() // 3)))
+    watchdog = machine.WDT(timeout=60000)
+    tasks = [frames(board, panel, watchdog, bool(config))]
+    if config:
+        tasks.append(settings(board.control))
+        tasks.append(network_tasks(board, config))
+    await asyncio.gather(*tasks)

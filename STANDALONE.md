@@ -1,0 +1,123 @@
+# Standalone NYC
+
+The simulator and the ESP32-C3 application use the same MTA decoder, station lookup, train filters, animation clock and RGB renderer. The device does not need the simulator, Home Assistant or the Design Rules application. The simulator does not control a physical board.
+
+**Hardware status:** The application filesystem has run on the Unix port of MicroPython with simulated hardware. It has not run on a physical ESP32-C3. The build tool does not flash a board. This is a replacement filesystem, not a Peak Hold update.
+
+## Try the simulator
+
+Use a little-endian host with Python 3.13. The simulator needs no additional Python packages. Run the commands from the repository root.
+
+1. If the [private calibration](#private-calibration) is not already available, put it in `artifacts/standalone/atlas/`.
+2. Start the offline demo:
+
+   ```sh
+   python3 -m tools.simulate --demo
+   ```
+
+3. Open <http://127.0.0.1:8765/>. The simulator listens on loopback only.
+4. Search for `A15`. The demo keeps a stopped northbound A and a moving southbound D at this stop. The blue turn holds steady. The orange turn pulses. Both colors meet at full brightness.
+5. Select **Only 3**. The simulator filters by route ID, not by red LEDs. Select a lit station to follow a specific trip.
+6. Select **Home**. When the wave ends, the display returns to trains with the route filter intact.
+7. To stop the server, press `Ctrl+C` in the terminal.
+
+Other modes:
+
+| Command | Result |
+| --- | --- |
+| `python3 -m tools.simulate` | Fetch live MTA data. The feeds become available one at a time. |
+| `python3 -m tools.simulate --once` | Fetch one live set, print the feed status and exit. |
+| `python3 -m tools.simulate --replay artifacts/standalone/probe` | Use recorded `.pb` files. Freeze feed time but continue the animations. |
+
+Use `--port` to select another port. Use `--atlas` to select another calibration directory. All browser tabs on the same server share one set of controls. Simulator changes last until the server stops.
+
+## Display behavior
+
+- **Service** selects all trains or one exact route. For example, `6` and `6X` are separate options. Direction uses the `N` or `S` platform suffix, not a compass heading.
+- **Pulse** distinguishes stopped and moving trains. A moving train that stops finishes its dip before it holds at the peak. **Solid** removes the motion indication.
+- A shared LED gives each distinct combination of color and motion a turn. Trains with identical indications share a turn. The simulator lists individual trips even when the LED cannot distinguish them.
+- **Line colors** and **Warm white** apply to trains. Effects have their own colors. Power and brightness apply to both.
+- **Home**, **Express** and **Ripple** play once. The selector then returns to `Normal (Trains)`. **Constellation**, **Breathe**, **Rainbow**, **Comets** and **Aurora** repeat until another selection or a restart. A new selection interrupts the current effect.
+- The initial Home origin is example stop `225`, not a detected address. Select a station in the simulator to change the origin. Use `--home` when you build a provisioned device image.
+
+## Data source and limits
+
+The application reads [MTA subway GTFS-Realtime v2 feeds](https://api.mta.info/), including Staten Island Railway. It makes one HTTPS request at a time. The quiet period after each request is 1.25 seconds for Fast, 2.5 seconds for Standard and 5 seconds for Slow. These are application settings, not an MTA quota. Do not run multiple live pollers for the same display.
+
+Each complete feed replaces its own snapshot. A failed transfer does not erase another feed or publish a partial snapshot. The decoder rejects headers or entities larger than 4096 bytes and responses larger than 2097152 bytes. The display excludes snapshots more than 60 seconds old. The simulator shows a warning. The physical display uses an amber rear indicator for incomplete coverage.
+
+`STOPPED_AT` holds at the reported stop. `INCOMING_AT` and `IN_TRANSIT_TO` pulse at the reported stop. These are vehicle reports, not continuous GPS positions. A fresh feed can contain an older vehicle report. For a train in transit to stop sequence 1, the decoder checks the first stop time in the immediately preceding matching trip update. If the time is missing or still in the future, the display omits that train. This rule can omit a train if the feed changes the order of its records.
+
+The simulator keeps the trip ID, service date, sequence and vehicle timestamp for inspection. The device keeps packed station, direction, route and motion records instead. It does not retain a trip history.
+
+This is an unofficial display. Do not rely on it for travel decisions. Review the [MTA data feed terms](https://www.mta.info/developers/terms-and-conditions) and [licensing information](https://www.mta.info/developers) before deployment or distribution. The terms require a non-MTA server to store data for other users. Do not distribute a direct-fetch client to other users on the assumption that personal use is exempt. The standalone design is for evaluation on an owner-controlled device. The MTA has not confirmed that interpretation for this project.
+
+## Private calibration
+
+The repository does not contain a board photo, MTA snapshots, vendor firmware or a station map. The standalone build does not read `firmware/`. Keep these local inputs together under the ignored `artifacts/standalone/atlas/` directory, or supply their directory with `--atlas`:
+
+| File | Required contents |
+| --- | --- |
+| `gtfs-to-led.json` | `reference.width`, `reference.height`, `leds` with `led` and `xy_px` pairs, and `stop_to_led` indexed by parent and platform ID |
+| `station-leds.csv` | `led,parent_stop_id,stop_name,daytime_routes,borough,line` with one row per parent stop |
+| `services.json` | Array of `[route_id, ordered_parent_stop_ids, frequency]` rows for animation paths and demo traffic |
+| `board-photo.png` | Simulator only. The coordinate system must match the reference image. |
+
+The loader checks 464 LEDs, 496 parent stops and both platforms for each parent. It checks each lookup against the compact `stations.dat` file. A fresh clone can run the synthetic tests without these files, but it cannot simulate this board or build an image without the calibration.
+
+For replay, put `irt.pb`, `ace.pb`, `bdfm.pb`, `g.pb`, `jz.pb`, `nqrw.pb`, `l.pb` and `si.pb` in the replay directory. Use uncompressed v2 response bodies from one sweep.
+
+## Build an application filesystem
+
+Use [MicroPython v1.25.0](https://github.com/micropython/micropython/tree/v1.25.0/mpy-cross) `mpy-cross` and `littlefs-python==0.19.2`. Python's default certificate store must contain Amazon Root CA 1. The builder checks the root fingerprint, compiles portable 31-bit bytecode, mounts a second copy of the filesystem and reads back each file.
+
+For an offline check, run:
+
+```sh
+uv run --no-project --python 3.13 --with littlefs-python==0.19.2 python -m tools.build_standalone --mpy-cross /path/to/mpy-cross
+```
+
+The tool writes `vfs.bin` and `SHA256SUMS` under `artifacts/standalone/nyc-*/`. This image has no credentials. It runs Comets without Wi-Fi and lights a blue rear indicator. It never presents simulated trains as live data.
+
+For a private network image, use an interactive terminal. Replace `225` with the three-character parent stop ID for the Home effect:
+
+```sh
+uv run --no-project --python 3.13 --with littlefs-python==0.19.2 python -m tools.build_standalone --mpy-cross /path/to/mpy-cross --provision --home 225
+```
+
+The tool prompts for Wi-Fi credentials and an optional MQTT broker. Leave the broker blank for a standalone display. A provisioned image contains **plaintext credentials** in `local.json`. Keep it outside version control. The output directory is `~/Library/Application Support/Metroboard/Images.noindex/` on macOS or `~/.local/share/Metroboard/Images.noindex/` on other hosts. Rebuild the private image to change the connection settings.
+
+**Do not write `vfs.bin` to flash address zero.** It contains only a LittleFS filesystem. It does not contain a bootloader, partition table or MicroPython runtime. Installing it in place of the original filesystem removes the original startup scripts, applications, local settings, update mechanism and fallback application. Before a hardware trial, verify the board identity, partition table, runtime, full private backup and independent USB recovery access. Keep the original backup separate from this image. There is no automatic rollback to the factory application.
+
+## Device controls and recovery
+
+The target is the production NYC panel with a GRB strip on GPIO 0, 464 front LEDs and 13 rear indicators. The active-low buttons, from top to bottom, control color (GPIO 3), brightness (1), motion (4), feed cadence (5) and direction (6). When the display is off, the first press wakes it. A press shows the current settings on the rear indicators. The device saves display preferences after changes stop. It does not save an active effect.
+
+The device synchronizes its clock before it starts verified HTTPS. DNS and clock synchronization can briefly block MicroPython. The hardware output limits channel values and total front-panel PWM. These limits are not electrical measurements. Verify brightness, current, frame gaps and available memory on the actual panel before unattended use.
+
+**Only on the standalone image**, all five buttons held at startup, a watchdog reset or a `nyc.failed` marker selects recovery. Recovery skips the application and attempts to light a red rear indicator. It clears the marker for the next boot. If a normal power cycle does not resolve the fault, use independent USB recovery with the verified backup. Do not apply this button procedure to vendor firmware.
+
+## Optional Home Assistant controls
+
+Use a trusted private LAN. The client uses plaintext MQTT 3.1.1, not TLS. Use a separate broker account and a unique device ID. The default ID is `metroboard_nyc`. The broker must permit the device to publish discovery, state and availability and to subscribe to its command topics.
+
+With [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/) enabled, the device advertises one [light](https://www.home-assistant.io/integrations/light.mqtt/) for power and brightness and five [selects](https://www.home-assistant.io/integrations/select.mqtt/) for color, route, direction, motion and effect. Discovery, state and availability are retained. Send commands without retention at QoS 0.
+
+For example, an arrival automation can send these commands in order with the default ID:
+
+| Topic | Payload |
+| --- | --- |
+| `metroboard/metroboard_nyc/set/power` | `ON` |
+| `metroboard/metroboard_nyc/set/effect` | `Home` |
+
+The device publishes `Home` and then `Normal (Trains)` to `metroboard/metroboard_nyc/state/effect`. The automation does not need a timer or a separate Home button. Availability indicates the MQTT connection, not feed freshness.
+
+## Checks
+
+Run the synthetic tests with `python3 -m unittest discover -s tests -v`. To compare the streaming decoder with the standard protobuf bindings, supply local captures:
+
+```sh
+GTFS_CAPTURES=artifacts/standalone/probe uv run --no-project --python 3.13 --with gtfs-realtime-bindings==3.0.0 python -m unittest discover -s tests -v
+```
+
+These tests do not connect to a board, a live broker or Home Assistant.

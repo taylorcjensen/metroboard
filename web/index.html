@@ -37,6 +37,7 @@
         <div id="station" aria-live="polite">Tap a light or search for a station to inspect it.</div>
         <button id="locate" hidden>Zoom here</button>
       </div>
+      <div id="trips" aria-label="Track a train" hidden></div>
     </section>
     <aside aria-label="Board settings">
       <fieldset id="controls" disabled>
@@ -45,7 +46,7 @@
           <label class="switch">Power <input id="power" type="checkbox" role="switch"></label>
         </div>
         <label class="row" for="brightness">Brightness <output id="level" for="brightness"></output></label>
-        <input id="brightness" type="range" min="0" max="255">
+        <input id="brightness" type="range" min="1" max="255">
         <div id="color"></div>
         <div id="motion"></div>
         <hr>
@@ -66,7 +67,7 @@
         <div id="results"></div>
         <button id="setHome" hidden></button>
       </fieldset>
-      <footer>MTA real-time subway data · Unofficial display</footer>
+      <footer>Data obtained from MTA · Local, unofficial display</footer>
     </aside>
   </main>
 </body>

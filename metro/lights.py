@@ -256,11 +256,15 @@ class Renderer:
                 buf[j + 1] = mint * mint >> 8
                 buf[j + 2] = 12 + (mint >> 2) + (violet * 11 >> 4)
 
-    def draw(self, now_ms, settings, effect_ms):
+    def draw(self, now_ms, settings, effect_ms, floor=0):
         """Return the same mutable RGB buffer each frame. Caller owns selection."""
         buf = self.frame
         effect = settings['effect']
         brightness = settings['brightness'] if settings['power'] else 0
+        # Map the physical slider before pulsing and one-shot fades. Otherwise
+        # low settings quantize every channel to zero on a current-limited strip.
+        if floor and brightness:
+            brightness = floor + (255 - floor) * brightness // 255
         if effect == 'Normal (Trains)':
             self._trains((now_ms - self.last) & _MASK, settings)
             self.last = now_ms

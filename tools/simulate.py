@@ -1,0 +1,209 @@
+"""Local photo simulator. Run from the repo root: python3 -m tools.simulate."""
+import argparse
+import asyncio
+import json
+import time
+from pathlib import Path
+
+from metro.core import Board, FEEDS
+from metro.fetch import poll, trust, unix
+from metro.gtfs import Decoder
+from tools.local_atlas import DEFAULT, ROOT, load
+
+
+def _json(value):
+    return json.dumps(value, separators=(",", ":")).encode()
+
+
+def _tick():
+    return time.monotonic_ns() // 1_000_000
+
+
+class Simulator:
+    def __init__(self, folder=DEFAULT, replay=None, demo=False):
+        atlas, _, panel = load(folder)
+        self.board = Board(atlas, inspect=True)
+        panel["options"] = dict(self.board.control.options,
+                                home=[atlas.parent(i) for i in range(atlas.count)])
+        self.assets = {"/api/map": ("application/json", _json(panel)),
+                       "/board.png": ("image/png", (folder / "board-photo.png").read_bytes())}
+        for route, file, mime in (("/", "index.html", "text/html; charset=utf-8"),
+                                  ("/board.js", "board.js", "text/javascript"),
+                                  ("/board.css", "board.css", "text/css")):
+            self.assets[route] = mime, (ROOT / "web" / file).read_bytes()
+        self.mode = "demo" if demo else ("replay" if replay else "live")
+        self.frozen = None
+        self.start = _tick()
+        self.demo_step = -1
+        if replay:
+            for name in FEEDS:
+                stage = self.board.stage()
+                decoder = Decoder(stage.emit)
+                with (replay / (name + ".pb")).open("rb") as f:
+                    while True:
+                        data = f.read(768)
+                        if not data:
+                            break
+                        decoder.feed(data)
+                stamp = decoder.finish()
+                self.board.commit(name, stage, stamp, stamp)
+            self.frozen = max(b.stamp for b in self.board.feeds.values())
+        elif demo:
+            self.frozen = unix()
+            self.examples = {}
+            services = json.loads((folder / "services.json").read_text())
+            for route, stops, _ in sorted(services, key=lambda row: -row[2]):
+                self.examples.setdefault(route, stops)
+        self.frame = b""
+        self.render()
+
+    def demo(self, step):
+        self.demo_step = step
+        stage = self.board.stage()
+        # Fixed mixed-motion reference at 125 St. All other traffic changes.
+        reference = self.board.atlas.led(self.board.atlas.find("A15"))
+        stage.emit("A", "A15N", 1, "demo-A", "", 0, 2, 0)
+        stage.emit("D", "A15S", 2, "demo-D", "", 0, 2, 0)
+        for i, (route, path) in enumerate(self.examples.items()):
+            for offset in range(0, len(path), 9):
+                j = (step + i + offset) // 2
+                reverse = bool((offset + i) & 1)
+                parent = path[(-j if reverse else j) % len(path)]
+                if self.board.atlas.led(self.board.atlas.find(parent)) == reference:
+                    continue
+                stop = parent + ("S" if reverse else "N")
+                stage.emit(route, stop, 1 if (step + i + offset) % 2 else 2,
+                           "demo-%s-%s" % (route, offset), "", 0, 2, 0)
+        self.board.commit("irt", stage, self.frozen, self.frozen)
+
+    def render(self):
+        ms = _tick() - self.start
+        if self.mode == "demo" and ms // 3200 != self.demo_step:
+            self.demo(ms // 3200)
+        self.frame = bytes(self.board.draw(ms, self.frozen or unix()))
+
+    async def animate(self):
+        while True:
+            self.render()
+            await asyncio.sleep(1 / 30)
+
+    def state(self):
+        board, now = self.board, self.frozen or unix()
+        board.refresh(now)
+        trains, feeds = [], []
+        for name in FEEDS:
+            part = board.feeds.get(name)
+            age = max(0, now - part.stamp) if part else None
+            if self.mode != "demo":
+                feeds.append(dict(id=name, age=age, stale=part is not None and name not in board.active,
+                                  error=board.errors.get(name), vehicles=part.count if part else 0,
+                                  unplaced=part.unknown if part else 0, scheduled=part.future if part else 0))
+            if name not in board.active:
+                continue
+            for i, key, route, moving in part.rows(board.control.values):
+                trip, date, seen, sequence = part.details[i]
+                d = "S" if key & 1 else "N"
+                trains.append(dict(led=board.atlas.led(key >> 1), route=route, direction=d,
+                                   stop=board.atlas.parent(key >> 1) + d, moving=moving,
+                                   trip=trip, date=date, timestamp=seen, sequence=sequence))
+        return dict(values=board.control.values, revision=board.control.revision, mode=self.mode,
+                    feeds=feeds, trains=trains, visible=len(trains))
+
+    def route(self, method, path, data):
+        if method == "GET":
+            if path in self.assets:
+                return self.assets[path]
+            if path == "/api/frame":
+                return "application/octet-stream", self.frame
+            if path == "/api/state":
+                return "application/json", _json(self.state())
+        if method == "POST" and path == "/api/control":
+            value = json.loads(data)
+            if (type(value) is not dict or set(value) != {"field", "value"}
+                    or not self.board.control.change(value["field"], value["value"])):
+                raise ValueError("bad command")
+            self.render()
+            return "application/json", _json(self.state())
+        raise ValueError("no route")
+
+    async def request(self, reader, port):
+        # Only a browser or CLI on loopback can access the private calibration.
+        head = (await reader.readuntil(b"\r\n\r\n")).decode("ascii").split("\r\n")
+        method, path, version = head[0].split()
+        headers = {}
+        for line in head[1:-2]:
+            name, value = line.split(":", 1)
+            name = name.strip().lower()
+            if name in headers:
+                raise ValueError("duplicate header")
+            headers[name] = value.strip()
+        host = headers.get("host")
+        if (host not in ("127.0.0.1:%s" % port, "localhost:%s" % port)
+                or "transfer-encoding" in headers
+                or headers.get("sec-fetch-site") in ("cross-site", "same-site")
+                or headers.get("origin", "http://" + host) != "http://" + host):
+            raise ValueError("not local")
+        if method == "POST" and headers.get("content-type") != "application/json":
+            raise ValueError("not JSON")
+        size = int(headers.get("content-length", "0"))
+        if not 0 <= size <= 512:
+            raise ValueError("length")
+        return self.route(method, path, await reader.readexactly(size))
+
+    async def handle(self, reader, writer):
+        try:
+            try:
+                port = writer.get_extra_info("sockname")[1]
+                mime, payload = await asyncio.wait_for(self.request(reader, port), 5)
+                code = "200 OK"
+            except (ValueError, asyncio.IncompleteReadError, asyncio.TimeoutError,
+                    asyncio.LimitOverrunError, RecursionError):
+                mime, payload, code = "text/plain", b"Bad request", "400 Bad Request"
+            writer.write(("HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n"
+                          "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
+                          "Content-Security-Policy: default-src 'self'; img-src 'self' data:; "
+                          "frame-ancestors 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'\r\n"
+                          "Connection: close\r\n\r\n" % (code, mime, len(payload))).encode())
+            writer.write(payload)
+            await asyncio.wait_for(writer.drain(), 5)
+        except (ConnectionError, asyncio.TimeoutError):
+            pass
+        finally:
+            writer.close()
+
+
+async def main(args):
+    sim = Simulator(args.atlas, args.replay, args.demo)
+    if args.once:
+        if sim.mode == "live":
+            await poll(sim.board, trust(), once=True)
+        sim.render()
+        state = sim.state()
+        print(json.dumps({k: v for k, v in state.items() if k != "trains"}, indent=2))
+        if any(f["stale"] or f["error"] for f in state["feeds"]):
+            raise SystemExit("Not all feeds are current")
+        return
+    server = await asyncio.start_server(sim.handle, "127.0.0.1", args.port, limit=8192)
+    print("NYC Metroboard · %s · http://127.0.0.1:%s/" %
+          (sim.mode, server.sockets[0].getsockname()[1]), flush=True)
+    jobs = [sim.animate(), server.serve_forever()]
+    if sim.mode == "live":
+        jobs.append(poll(sim.board, trust()))
+    async with server:
+        await asyncio.gather(*jobs)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--replay", type=Path, help="freeze one local set of eight .pb snapshots")
+    mode.add_argument("--demo", action="store_true", help="synthetic trains; no network")
+    parser.add_argument("--once", action="store_true", help="print health once, without a server")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--atlas", type=Path, default=DEFAULT)
+    try:
+        asyncio.run(main(parser.parse_args()))
+    except KeyboardInterrupt:
+        pass
+    except FileNotFoundError as error:
+        raise SystemExit("Missing local input: %s. See STANDALONE.md." % error.filename)

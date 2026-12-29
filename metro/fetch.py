@@ -1,0 +1,127 @@
+"""HTTPS fetches with verified peers, bounded input and atomic feed replacement."""
+import asyncio
+import gc
+import ssl
+import time
+
+from .core import FEEDS
+from .gtfs import Decoder
+
+HOST = "api-endpoint.mta.info"
+BASE = "/Dataservice/mtagtfsfeeds/nyct-v2%2Fgtfs"
+_LIMIT = 2097152
+_EPOCH = 946684800 if time.gmtime(0)[0] == 2000 else 0
+
+
+def unix():
+    return int(time.time()) + _EPOCH
+
+
+def trust(root=None):
+    if root is None:
+        return ssl.create_default_context()  # simulator's OS trust store
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.verify_mode = ssl.CERT_REQUIRED
+    with open(root, "rb") as f:
+        context.load_verify_locations(cadata=f.read())  # single DER root, MicroPython
+    return context
+
+
+async def _line(reader):
+    line = await reader.readline()
+    if not line.endswith(b"\r\n") or len(line) > 2048:
+        raise ValueError("invalid HTTP line")
+    return line[:-2]
+
+
+async def _body(reader, decoder, n):
+    while n:
+        data = await reader.read(min(768, n))
+        if not data:
+            raise ValueError("truncated body")
+        decoder.feed(data)
+        if decoder.error:
+            raise ValueError(decoder.error)
+        n -= len(data)
+        await asyncio.sleep(0)  # even on a fully buffered socket
+
+
+async def response(reader, decoder):
+    status = (await _line(reader)).split()
+    if len(status) < 2 or status[1] != b"200":
+        raise ValueError("HTTP status")
+    length = None
+    chunked = False
+    for _ in range(64):
+        line = await _line(reader)
+        if not line:
+            break
+        key, value = line.split(b":", 1)
+        key, value = key.lower(), value.strip().lower()
+        if key == b"content-length":
+            if length is not None:
+                raise ValueError("duplicate length")
+            length = int(value)
+        if key == b"transfer-encoding":
+            if value != b"chunked" or chunked:
+                raise ValueError("transfer encoding")
+            chunked = True
+        if key == b"content-encoding" and value != b"identity":
+            raise ValueError("encoded body")
+    else:
+        raise ValueError("header count")
+    if chunked and length is None:
+        total = 0
+        while True:
+            size = int((await _line(reader)).split(b";", 1)[0], 16)
+            if size < 0 or total + size > _LIMIT:
+                raise ValueError("chunk length")
+            if not size:
+                # Reject trailers rather than relying on a connection close.
+                if await _line(reader):
+                    raise ValueError("unexpected trailers")
+                break
+            await _body(reader, decoder, size)
+            if await _line(reader):
+                raise ValueError("bad chunk delimiter")
+            total += size
+    elif not chunked and length and 0 < length <= _LIMIT:
+        await _body(reader, decoder, length)
+    else:
+        raise ValueError("unframed body")
+    return decoder.finish()
+
+
+async def fetch(board, name, context, host=HOST):
+    if name not in FEEDS:
+        raise ValueError("unknown feed")
+    path = BASE + ("" if name == "irt" else "-" + name)
+    reader, writer = await asyncio.open_connection(host, 443, ssl=context, server_hostname=host)
+    try:
+        writer.write(("GET " + path + " HTTP/1.1\r\nHost: " + host +
+                      "\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n").encode())
+        await writer.drain()
+        stage = board.stage()
+        stamp = await response(reader, Decoder(stage.emit))
+        board.commit(name, stage, stamp, unix())
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+async def poll(board, context, host=HOST, online=None, once=False):
+    """One transfer at a time. Enforce a global quiet period even after errors."""
+    while True:
+        for name in FEEDS:
+            while online and not online():
+                await asyncio.sleep(1)
+            gc.collect()
+            try:
+                await asyncio.wait_for(fetch(board, name, context, host), 18)
+            except Exception as exc:
+                # Do not store exception objects: they can retain a TLS socket.
+                board.errors[name] = type(exc).__name__
+            delay = {"Fast": 1.25, "Standard": 2.5, "Slow": 5}
+            await asyncio.sleep(delay[board.control.values["cadence"]])
+        if once:
+            return
