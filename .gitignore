@@ -1,0 +1,33 @@
+# Private input. Do not make exceptions for files in this directory.
+/firmware/
+/artifacts/
+
+# Common board files, in case a backup is unpacked in the wrong place.
+*.bin
+*.mpy
+*.img
+*.uf2
+*.zip
+base_app/
+fallback_app/
+updated_app/
+/boot.py
+/main.py
+boot_select.txt
+device_secret.json
+factory_info.json
+config.json
+config.json.default
+linemaps.json
+colormaps.json
+leakgroups.json
+
+# Local development
+.env
+.env.*
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.DS_Store
