@@ -46,20 +46,21 @@ class LightsTest(unittest.TestCase):
         red = self.pixel(300)
         self.assertEqual(self.pixel(700), red)
         r.update(reversed(snapshot))
-        blend = self.pixel(1300)
-        blue = self.pixel(1500)
+        self.assertEqual(self.pixel(2300), red)  # 2 s steady after the entry fade
+        blend = self.pixel(2700)
+        blue = self.pixel(3100)  # 800 ms to change colors
         self.assertGreater(red[0], blue[0])
         self.assertGreater(blend[0], blue[0])
         self.assertGreater(blend[2], red[2])
-        self.pixel(1650)
+        self.pixel(3500)
         r.update([(0, '1', False), (0, 'A', False)])
-        self.assertLess(self.pixel(1900)[2], blue[2])
-        self.assertEqual(self.pixel(2300), blue)
-        self.assertEqual(self.pixel(2700), red)
-        self.assertEqual(self.pixel(4300), blue)
+        self.assertLess(self.pixel(4100)[2], blue[2])
+        self.assertEqual(self.pixel(5100), blue)
+        self.assertEqual(self.pixel(5900), red)
+        self.assertEqual(self.pixel(9700), blue)
         r.update(snapshot)
-        self.assertEqual(self.pixel(4400), blue)
-        self.assertLess(self.pixel(6700)[2], blue[2])
+        self.assertEqual(self.pixel(9800), blue)
+        self.assertLess(self.pixel(15300)[2], blue[2])
 
     def test_same_hue_gets_both_turns_including_white(self):
         for color in ('Line colors', 'Warm white'):
@@ -68,10 +69,11 @@ class LightsTest(unittest.TestCase):
             self.pixel(0, color=color)
             high = self.pixel(300)
             self.assertEqual(high, self.pixel(700))
-            self.assertLess(sum(self.pixel(1900)), sum(high))
-            self.assertEqual(high, self.pixel(2300))
-            self.pixel(2500, motion='Solid')
-            self.assertEqual(high, self.pixel(4100))
+            self.assertEqual(high, self.pixel(3100))
+            self.assertLess(sum(self.pixel(4100)), sum(high))
+            self.assertEqual(high, self.pixel(5100))
+            self.pixel(5900, motion='Solid')
+            self.assertEqual(high, self.pixel(9700))
 
     def test_fade_retargets_without_flash(self):
         self.renderer.update([(0, '7X', False)])

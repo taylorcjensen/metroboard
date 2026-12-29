@@ -29,38 +29,189 @@ def grb(frame, output, table):
 
 
 @micropython.viper
-def singles(r, colors, curve, dt: int):
-    # Fast path for settled single indications. The shared clock and the
-    # reference renderer still handle every change, fade and multi-line LED.
+def clear(wanted):
+    dest = ptr32(wanted)
+    for i in range(int(len(wanted))):
+        dest[i] = 0
+
+
+@micropython.viper
+def project(wanted, batch, codes, route: int, direction: int):
+    # Batch.emit packs checked station keys and service IDs, not raw GTFS.
+    # Check each variable offset again before using it as a pointer index.
+    dest = ptr32(wanted)
+    entries = ptr8(batch.entries)
+    stations = ptr8(batch.atlas.rows)
+    turns = ptr8(codes)
+    n = int(len(wanted))
+    end = int(len(batch.entries))
+    limit = int(len(batch.atlas.rows))
+    services = int(len(codes))
+    off = 0
+    while off + 2 < end:
+        flags = entries[off + 2]
+        key = entries[off] | (entries[off + 1] << 8)
+        off += 3
+        service = flags >> 2
+        if service >= services or (flags & 3) == 3:
+            continue
+        if route >= 0 and route != service:
+            continue
+        if direction >= 0 and direction != (key & 1):
+            continue
+        j = (key >> 1) * 5 + 3
+        if j + 1 >= limit:
+            continue
+        led = stations[j] | (stations[j + 1] << 8)
+        if led < n:
+            bit = turns[service]
+            if (flags & 3) != 1:
+                bit += 1
+            dest[led] = int(dest[led]) | (1 << bit)
+
+
+@micropython.viper
+def index(r, holds: int, white: int, solid: int, enter: int):
+    wanted = ptr32(r.wanted)
+    masks = ptr32(r.masks)
+    fades = ptr16(r.fade)
+    phases = ptr16(r.phase)
+    dipping = ptr8(r.dipping)
+    src = ptr8(r.source)
     buf = ptr8(r.train)
-    codes = ptr8(r.single)
+    for i in range(int(len(r.masks))):
+        new = int(wanted[i])
+        if solid:
+            new = (new | (new >> 1)) & holds
+        if white:
+            pair = 0
+            if new & holds:
+                pair = white
+            if new & (holds << 1):
+                pair |= white << 1
+            new = pair
+        old = int(masks[i])
+        if new == old:
+            continue
+        masks[i] = new
+        # Compare zero/one/two turns per hue, ignoring motion-only flips.
+        # Test both presence and duplicates: A/A/B -> A/B/B must retarget.
+        present = (old | (old >> 1)) ^ (new | (new >> 1))
+        double = (old & (old >> 1)) ^ (new & (new >> 1))
+        if ((present | double) & holds) == 0:
+            continue
+        j = i * 3
+        src[j] = buf[j]
+        src[j + 1] = buf[j + 1]
+        src[j + 2] = buf[j + 2]
+        fades[i] = enter
+        phases[i] = 0
+        dipping[i] = 0
+
+
+@micropython.viper
+def trains(r, colors, curve, ease, timing, dt: int, resume: int):
+    # Same timeline as Renderer._trains. Only the current and following
+    # turns need a palette lookup. No allocations inside the pixel loop.
+    buf = ptr8(r.train)
+    src = ptr8(r.source)
+    masks = ptr32(r.masks)
     phases = ptr16(r.phase)
     fades = ptr16(r.fade)
     dipping = ptr8(r.dipping)
     palette = ptr8(colors)
     wave = ptr8(curve)
-    n = int(len(r.single))
-    for i in range(n):
-        turn = codes[i]
-        if turn == 255 or fades[i]:
+    smooth = ptr8(ease)
+    span = int(timing[0])
+    pulse = int(timing[1])
+    period = int(timing[2])
+    fade_ms = int(timing[3])
+    for i in range(int(len(r.masks))):
+        mask = int(masks[i])
+        fade = fades[i]
+        if not mask and not fade:
             continue
+        elapsed = dt
+        if fade > fade_ms:
+            elapsed = 0
+            fade = fade_ms
+            if resume:
+                fade = 0
+        step = elapsed - fade
+        if step < 0:
+            step = 0
         phase = phases[i]
-        moving = turn & 1
-        if moving:
-            if phase or dipping[i]:
-                phase = (phase + dt) % 2400
-        elif phase <= 200 or phase + dt >= 2400:
-            phase = 0
-        else:
-            phase += dt
-        phases[i] = phase
-        dipping[i] = moving
-        step = 0
-        if phase > 200:
-            step = (phase - 200) * 256 // 2200
-        level = 255 - (wave[step] * 7 >> 3)
-        p = (turn >> 1) * 3
         j = i * 3
-        buf[j] = palette[p] * level // 255
-        buf[j + 1] = palette[p + 1] * level // 255
-        buf[j + 2] = palette[p + 2] * level // 255
+        if not mask:
+            buf[j] = 0
+            buf[j + 1] = 0
+            buf[j + 2] = 0
+        else:
+            # Remove the lowest set bit until only the selected one and
+            # its successors remain. Bit order matches the Python renderer.
+            bits = mask
+            level = 255
+            blend = 0
+            tick = 0
+            many = mask & (mask - 1)
+            boundary = 0
+            if many:
+                count = 1
+                while many:
+                    count += 1
+                    many &= many - 1
+                tick = phase % span
+                if tick == 0 or tick + step >= span:
+                    boundary = 1
+                phase = (phase + step) % (count * span)
+                tick = phase % span
+                slot = phase // span
+                while slot:
+                    bits &= bits - 1
+                    slot -= 1
+            turn = 0
+            while not (bits & (1 << turn)):
+                turn += 1
+            if (mask & (mask - 1)) == 0:
+                moving = turn & 1
+                if moving:
+                    if phase or dipping[i]:
+                        phase = (phase + step) % period
+                elif phase <= 200 or phase + step >= period:
+                    phase = 0
+                else:
+                    phase += step
+                dipping[i] = moving
+                if phase > 200:
+                    level -= wave[(phase - 200) * 256 // (period - 200)] * 7 >> 3
+            else:
+                if boundary:
+                    dipping[i] = turn & 1
+                if tick < pulse:
+                    if dipping[i]:
+                        level -= wave[tick * 256 // pulse] * 7 >> 3
+                else:
+                    blend = smooth[(tick - pulse) * 255 // (span - pulse)]
+            a = (turn >> 1) * 3
+            if blend:
+                bits &= bits - 1
+                if not bits:
+                    bits = mask
+                following = 0
+                while not (bits & (1 << following)):
+                    following += 1
+                b = (following >> 1) * 3
+                for k in range(3):
+                    buf[j + k] = (palette[a + k] * (255 - blend) + palette[b + k] * blend + 127) // 255
+            else:
+                for k in range(3):
+                    buf[j + k] = palette[a + k] * level // 255
+        phases[i] = phase
+        if fade:
+            fade -= elapsed
+            if fade < 0:
+                fade = 0
+            w = smooth[fade * 255 // fade_ms]
+            for k in range(3):
+                buf[j + k] = (buf[j + k] * (255 - w) + src[j + k] * w + 127) // 255
+        fades[i] = fade

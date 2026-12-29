@@ -2,6 +2,7 @@
 
 import asyncio
 
+from . import lights
 from .lights import Renderer, DURATIONS
 from .wave import Wave, WAVE, RANDOM
 
@@ -9,6 +10,7 @@ FEEDS = ("irt", "ace", "bdfm", "g", "jz", "nqrw", "l", "si")
 ROUTES = ("1", "2", "3", "4", "5", "6", "6X", "7", "7X", "A", "B", "C", "D",
           "E", "F", "FX", "G", "H", "J", "L", "M", "N", "Q", "R", "W", "Z",
           "FS", "GS", "SI")
+_CODES = bytes(2 * lights.PALETTE[route] for route in ROUTES)
 NORMAL = "Normal (Trains)"
 ALL = "All trains"
 OPTIONS = {
@@ -242,7 +244,18 @@ class Board:
                        and -30 <= unix - self.feeds[n].stamp <= 60)
         if self.dirty or active != self.active or self._selection != self.control.revision:
             self.active = active
-            self.renderer.update(self._indications())
+            renderer = self.renderer
+            if renderer.masks is None:
+                renderer.update(self._indications())
+            else:
+                # No per-vehicle tuples or Python object lookups on the C3.
+                cfg = self.control.values
+                route = OPTIONS["route"].index(cfg["route"]) - 1
+                direction = OPTIONS["direction"].index(cfg["direction"]) - 1
+                lights._c3.clear(renderer.wanted)
+                for name in active:
+                    lights._c3.project(renderer.wanted, self.feeds[name], _CODES, route, direction)
+                renderer.style = None
             self._selection = self.control.revision
         self._second = unix
         self.dirty = False

@@ -25,9 +25,12 @@ _HOLDS = sum(1 << (2 * i) for i in range(len(_GROUPS)))
 _WHITE_BIT = 1 << (2 * len(_GROUPS))
 _FADE = 300
 _ENTER = _FADE + 1
-_TURN = 1200
-_DIP = 800
+# Shared stations: one slow hold/pulse followed by a full-brightness blend.
+# Even all 22 line/motion combinations fit the unsigned 16-bit phase clock.
+_TURN = 2800
+_DIP = 2000
 _PERIOD = 2400
+_TIMING = (_TURN, _DIP, _PERIOD, _FADE)
 _MASK = (1 << 29) - 1
 
 # Smoothstep sampled at both endpoints. Mirror for a soft periodic wave.
@@ -69,8 +72,9 @@ class Renderer:
         self.train = bytearray(3 * n)  # full intensity, independent of effect and dimmer
         self.source = bytearray(3 * n)
         self.wanted = array('I', bytearray(4 * n))
-        self.turns = [b''] * n
-        self.single = bytearray(b'\xff' * n) if _c3 else None
+        # On the C3 keep packed masks instead of Python per-LED turn lists.
+        self.masks = array('I', bytearray(4 * n)) if _c3 else None
+        self.turns = None if _c3 else [b''] * n
         self.phase = array('H', bytearray(2 * n))
         self.fade = array('H', bytearray(2 * n))
         self.dipping = bytearray(n)
@@ -112,8 +116,6 @@ class Renderer:
             if old == new:
                 continue
             self.turns[i] = new
-            if self.single is not None:
-                self.single[i] = new[0] if len(new) == 1 else 255
             # Pure motion changes leave the clock and in-flight dip intact.
             if len(old) == len(new) and all((a >> 1) == (b >> 1) for a, b in zip(old, new)):
                 continue
@@ -128,16 +130,21 @@ class Renderer:
     def _trains(self, dt, settings):
         white = settings['color'] == 'Warm white'
         solid = settings['motion'] == 'Solid'
-        if self.style is None or white != self.style[0] or solid != self.style[1]:
+        changed = self.style is None or white != self.style[0] or solid != self.style[1]
+        if self.masks is not None:
+            if changed:
+                _c3.index(self, _HOLDS | _WHITE_BIT, _WHITE_BIT if white else 0, int(solid), _ENTER)
+                self.style = (white, solid)
+            _c3.trains(self, _RGB, _WAVE, _EASE, _TIMING, dt, int(self.in_effect))
+            self.frame[:] = self.train
+            return
+        if changed:
             self._index(white, solid)
         buf, src = self.train, self.source
-        fast = self.single is not None
-        if fast:
-            _c3.singles(self, _RGB, _WAVE, dt)
         fades = self.fade
         for i, turns in enumerate(self.turns):
             fade = fades[i]
-            if not fade and (not turns or (fast and len(turns) == 1)):
+            if not fade and not turns:
                 continue
             j = i * 3
             # New turns enter at peak; don't charge the previous frame's

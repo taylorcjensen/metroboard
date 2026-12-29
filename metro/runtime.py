@@ -132,6 +132,8 @@ async def frames(board, panel, watchdog, configured):
     deferred = 0
     log = time.ticks_ms()
     previous = log
+    last_write = None
+    max_draw = max_show = max_interval = 0
     peak, gap, count = 0, 0, 0
     while True:
         start = time.ticks_ms()
@@ -140,6 +142,7 @@ async def frames(board, panel, watchdog, configured):
         now = start & TICK_MASK
         panel.buttons(now, board.control)
         frame = board.draw(now, unix(), DIM_FLOOR)
+        max_draw = max(max_draw, time.ticks_diff(time.ticks_ms(), start))
         status = 1 if not configured else 2 if len(board.active) != len(FEEDS) else 0
         # Hold the last latched frame during native heap pressure. Never
         # switch to bit-banging. A deferred blackout retries until written.
@@ -147,14 +150,27 @@ async def frames(board, panel, watchdog, configured):
             deferred += 1
             await asyncio.sleep_ms(25)
             continue
+        before_show = time.ticks_ms()
         panel.show(frame, board.control.values, now, status)
+        done = time.ticks_ms()
         watchdog.feed()
-        duration = time.ticks_diff(time.ticks_ms(), start)
+        # Count the full gap between completed writes, including deferrals.
+        # A deliberate blackout is not a stalled animation.
+        if panel.dark:
+            last_write = None
+        else:
+            max_show = max(max_show, time.ticks_diff(done, before_show))
+            if last_write is not None:
+                max_interval = max(max_interval, time.ticks_diff(done, last_write))
+            last_write = done
+        duration = time.ticks_diff(done, start)
         peak = max(peak, duration)
         count += 1
         if time.ticks_diff(start, log) >= 15000:
             print("NYC: feeds frames max-work-ms max-gap-ms free", len(board.active),
                   count, peak, gap, gc.mem_free())
+            print("NYC: timing-ms", max_draw, max_show, max_interval)
+            max_draw = max_show = max_interval = 0
             if deferred:
                 print("NYC: deferred", deferred)
                 deferred = 0

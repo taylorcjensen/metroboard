@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from metro import lights
+from metro.core import Board, OPTIONS, ROUTES
 from metro.panel import Panel, PIXELS, INDICATORS
 
 
@@ -18,7 +19,7 @@ def kernels():
     # On the host, use checked Python buffer indices instead of native pointers.
     with patch.dict(sys.modules, micropython=SimpleNamespace(viper=same)):
         module = runpy.run_path(str(Path(lights.__file__).with_name("c3.py")),
-                               init_globals={"ptr8": same, "ptr16": same})
+                               init_globals={"ptr8": same, "ptr16": same, "ptr32": same})
     return SimpleNamespace(**module)
 
 
@@ -56,6 +57,57 @@ class Output(unittest.TestCase):
 
 
 class FastPath(unittest.TestCase):
+    def test_projection_matches_visible_rows(self):
+        # Two parents share a dot. Include the last LED, all services, a
+        # future trip, an empty feed, and both directions on the same LED.
+        parents = ("111", "112", "225")
+        leds = (0, 0, PIXELS - 1)
+        atlas = SimpleNamespace(
+            rows=b"".join(name.encode() + led.to_bytes(2, "little")
+                          for name, led in zip(parents, leds)),
+            find=lambda stop: parents.index(stop[:3]), parent=parents.__getitem__,
+            led=leds.__getitem__, xy=bytes(PIXELS * 2), paths=[], network=None)
+        with patch.object(lights, "_c3", kernels()):
+            b = Board(atlas)
+            b.commit("si", b.stage(), 100, 100)
+            for name, direction, status in (("irt", "N", 1), ("ace", "S", 0)):
+                batch = b.stage()
+                for i, route in enumerate(ROUTES):
+                    batch.emit(route, parents[i % 3] + direction, status, "", "", 99, 2, 0)
+                batch.emit("D", "225N", 2, "", "", 99, 1, 105)
+                b.commit(name, batch, 100, 100)
+            for route in OPTIONS["route"]:
+                b.control.change("route", route)
+                for direction in OPTIONS["direction"]:
+                    b.control.change("direction", direction)
+                    b.refresh(100)
+                    expected = lights.Renderer(atlas.xy, [])
+                    expected.update(b._indications())
+                    self.assertEqual(expected.wanted, b.renderer.wanted, (route, direction))
+            b.refresh(161)
+            self.assertFalse(any(b.renderer.wanted))
+
+    def test_maximum_cycle_and_retarget(self):
+        fast = kernels()
+        settings = dict(power=True, motion="Pulse", color="Line colors", brightness=255,
+                        home=0, effect="Normal (Trains)")
+        plain = lights.Renderer(bytes(2), [])
+        with patch.object(lights, "_c3", fast):
+            native = lights.Renderer(bytes(2), [])
+        now = 0
+        for state in ([(0, route, motion) for route in ROUTES for motion in (0, 1)],
+                      [(0, "A", 0), (0, "A", 1), (0, "D", 1)],
+                      [(0, "A", 1), (0, "D", 0), (0, "D", 1)], []):
+            plain.update(state)
+            native.update(state)
+            for dt in (0, 100, 200, 1000, 1400, 400, 58000, 1000):
+                now += dt
+                expected = plain.draw(now, settings, now)
+                with patch.object(lights, "_c3", fast):
+                    self.assertEqual(expected, native.draw(now, settings, now))
+                self.assertEqual(plain.phase, native.phase)
+                self.assertEqual(plain.fade, native.fade)
+
     def test_same_frames_including_changes_and_wrap(self):
         fast = kernels()
         config = dict(power=True, motion="Pulse", color="Line colors", brightness=180,

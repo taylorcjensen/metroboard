@@ -47,7 +47,7 @@ The board computes the order locally. It uses the static service patterns and ex
 
 - **Service** selects all trains or one exact route. For example, `6` and `6X` are separate options. Direction uses the `N` or `S` platform suffix, not a compass heading.
 - **Pulse** distinguishes stopped and moving trains. A moving train that stops finishes its dip before it holds at the peak. **Solid** removes the motion indication.
-- A shared LED gives each distinct combination of color and motion a turn. Trains with identical indications share a turn. The simulator lists individual trips even when the LED cannot distinguish them.
+- A shared LED gives each distinct combination of color and motion 2 seconds to hold or pulse, then crossfades for 0.8 seconds at peak brightness. Two indications repeat every 5.6 seconds. Trains with identical indications share a turn. The simulator lists individual trips even when the LED cannot distinguish them.
 - **Line colors** and **Warm white** apply to trains. Effects have their own colors. Power and brightness apply to both.
 - **Home**, **Express** and **Ripple** play once. The selector then returns to `Normal (Trains)`. **Constellation**, **Breathe**, **Rainbow**, **Comets** and **Aurora** repeat until another selection or a restart. A new selection interrupts the current effect.
 - The initial Home origin is example stop `225`, not a detected address. Select a station in the simulator to change the origin. Use `--home` when you build a provisioned device image.
@@ -84,7 +84,7 @@ For replay, put `irt.pb`, `ace.pb`, `bdfm.pb`, `g.pb`, `jz.pb`, `nqrw.pb`, `l.pb
 
 ## Build an application filesystem
 
-Use [MicroPython v1.25.0](https://github.com/micropython/micropython/tree/v1.25.0/mpy-cross) `mpy-cross` and `littlefs-python==0.19.2`. Python's default certificate store must contain Amazon Root CA 1. The builder checks the root fingerprint and compiles 31-bit MicroPython modules. Only `metro/c3.py` targets RV32IMC. Its native loops handle single train pulses, brightness and GRB output. The simulator uses the portable rendering path. The builder mounts a second copy of the filesystem and reads back each file.
+Use [MicroPython v1.25.0](https://github.com/micropython/micropython/tree/v1.25.0/mpy-cross) `mpy-cross` and `littlefs-python==0.19.2`. Python's default certificate store must contain Amazon Root CA 1. The builder checks the root fingerprint and compiles 31-bit MicroPython modules. Only `metro/c3.py` targets RV32IMC. Its native loops map train reports to LEDs and handle pulses, shared colors, fades, brightness and GRB output. The simulator uses the portable rendering path. The builder mounts a second copy of the filesystem and reads back each file.
 
 For an offline check, run:
 
@@ -112,7 +112,7 @@ On a provisioned board, startup reserves and releases two unconnected TLS buffer
 
 The C3 uses hardware timing on RMT channel 0. Software timing can [stretch the first pulse](https://github.com/micropython/micropython/issues/10554#issuecomment-2332296283) and light the green channel of LED 0 (Pelham Bay Park) even when the buffer says black. When native memory is low, the device holds the previous frame and retries instead of switching to software timing. `NYC: deferred` counts skipped writes. `NYC: first-rgb` reports the requested color, not a measurement of the LED. DNS and clock synchronization can briefly block MicroPython. The hardware output limits channel values and total front-panel PWM. These limits are not electrical measurements. Verify brightness, current, frame gaps and available memory on the actual panel before unattended use.
 
-On USB, `NYC: accelerated 1` confirms the C3 module loaded. The first number in `NYC: feeds frames max-work-ms max-gap-ms free` is the count of fresh feeds. `NYC: front-age` reports the number of nonblack front LEDs in the strip buffer and the age of the oldest active feed in seconds. A failed refresh leaves the last good snapshot in place until it expires. The error clears after the next successful refresh of that feed.
+On USB, `NYC: accelerated 1` confirms the C3 module loaded. The first number in `NYC: feeds frames max-work-ms max-gap-ms free` is the count of fresh feeds. `NYC: timing-ms` reports the maximum time to prepare a frame, the maximum time to send it to the strip and the longest interval between completed writes, in milliseconds. The interval includes writes deferred for memory pressure but excludes time powered off. `NYC: front-age` reports the number of nonblack front LEDs in the strip buffer and the age of the oldest active feed in seconds. A failed refresh leaves the last good snapshot in place until it expires. The error clears after the next successful refresh of that feed.
 
 **Only on the standalone image**, all five buttons held at startup, a watchdog reset or a `nyc.failed` marker selects recovery. Recovery skips the application and attempts to light a red rear indicator. It clears the marker for the next boot. If a normal power cycle does not resolve the fault, use independent USB recovery with the verified backup. Do not apply this button procedure to vendor firmware.
 
