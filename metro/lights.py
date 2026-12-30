@@ -3,6 +3,7 @@
 from array import array
 from math import sqrt
 
+from . import spotlight
 from .wave import DISSOLVE, WAVE
 
 
@@ -15,13 +16,14 @@ _WARM = (255, 155, 76)
 _c3 = None
 _COLORS = ((255, 8, 4), (0, 195, 60), (196, 12, 203), (0, 62, 255),
            (255, 62, 0), (125, 230, 12), (150, 48, 9), (154, 180, 194),
-           (255, 182, 0), (110, 110, 110), (0, 119, 244), _WARM)
+           (255, 182, 0), (110, 110, 110), (0, 119, 244), _WARM, spotlight.DIM_WARM)
 _RGB = bytes(c for rgb in _COLORS for c in rgb)
 PALETTE = {route: i for i, group in enumerate(_GROUPS) for route in group.split()}
 _BITS = {route: 1 << (2 * i) for route, i in PALETTE.items()}
 # Keep even the gray and brown branches visible on a current-limited panel.
 _HEADS = tuple(tuple(v * 255 // max(c) for v in c) for c in _COLORS)
-_HOLDS = sum(1 << (2 * i) for i in range(len(_GROUPS)))
+DIM_TURN = 2 * (len(_GROUPS) + 1)  # after full warm white
+_HOLDS = sum(1 << (2 * i) for i in range(len(_COLORS)))
 _WHITE_BIT = 1 << (2 * len(_GROUPS))
 _FADE = 300
 _ENTER = _FADE + 1
@@ -88,14 +90,17 @@ class Renderer:
         self.dark = True
         self.style = None
 
-    def update(self, indications):
+    def update(self, indications, focus=None):
         """Replace the whole snapshot. Input order and multiplicity don't matter."""
         wanted = self.wanted
         for i in range(len(wanted)):
             wanted[i] = 0
         for led, route, moving in indications:
             if 0 <= led < len(wanted):
-                wanted[led] |= _BITS.get(route, 0) << int(moving)
+                bit = _BITS.get(route, 0)
+                if bit and focus and route != focus:
+                    bit = 1 << DIM_TURN
+                wanted[led] |= bit << int(moving)
         self.style = None
 
     def _index(self, white, solid):
@@ -129,12 +134,12 @@ class Renderer:
         self.style = (white, solid)
 
     def _trains(self, dt, settings):
-        white = settings['color'] == 'Warm white'
+        white = settings['color'] == 'Warm white' and not spotlight.selected(settings)
         solid = settings['motion'] == 'Solid'
         changed = self.style is None or white != self.style[0] or solid != self.style[1]
         if self.masks is not None:
             if changed:
-                _c3.index(self, _HOLDS | _WHITE_BIT, _WHITE_BIT if white else 0, int(solid), _ENTER)
+                _c3.index(self, _HOLDS, _WHITE_BIT if white else 0, int(solid), _ENTER)
                 self.style = (white, solid)
             _c3.trains(self, _RGB, _WAVE, _EASE, _TIMING, dt, int(self.in_effect))
             self.frame[:] = self.train

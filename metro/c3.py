@@ -157,7 +157,7 @@ def trains(r, colors, curve, ease, timing, dt: int, resume: int):
                 continue
             # A stopped single hue at peak already has its exact RGB in
             # train. Retargets enter with a fade, even on effect exit.
-            if not (mask & (mask - 1)) and not (mask & 0xAAAAAA) and not phases[i] and not dipping[i]:
+            if not (mask & (mask - 1)) and not (mask & 0x2AAAAAA) and not phases[i] and not dipping[i]:
                 continue
         elapsed = dt
         if fade > fade_ms:

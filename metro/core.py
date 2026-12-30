@@ -2,7 +2,7 @@
 
 import asyncio
 
-from . import lights
+from . import lights, spotlight
 from .lights import Renderer, DURATIONS
 from .wave import Wave, WAVE, RANDOM
 
@@ -186,7 +186,7 @@ class Batch:
 
     def rows(self, settings):
         b = self.entries
-        route = settings["route"]
+        route = ALL if spotlight.selected(settings) else settings["route"]
         direction = settings["direction"]
         for off in range(0, len(b), 3):
             flags = b[off + 2]
@@ -250,16 +250,22 @@ class Board:
         if self.dirty or active != self.active or self._selection != self.control.revision:
             self.active = active
             renderer = self.renderer
+            cfg = self.control.values
+            focus = spotlight.selected(cfg)
             if renderer.masks is None:
-                renderer.update(self._indications())
+                renderer.update(self._indications(), focus)
             else:
                 # No per-vehicle tuples or Python object lookups on the C3.
-                cfg = self.control.values
-                route = OPTIONS["route"].index(cfg["route"]) - 1
+                codes = _CODES
+                if focus:
+                    route = -1
+                    codes = spotlight.codes(ROUTES, codes, focus, lights.DIM_TURN)
+                else:
+                    route = OPTIONS["route"].index(cfg["route"]) - 1
                 direction = OPTIONS["direction"].index(cfg["direction"]) - 1
                 lights._c3.clear(renderer.wanted)
                 for name in active:
-                    lights._c3.project(renderer.wanted, self.feeds[name], _CODES, route, direction)
+                    lights._c3.project(renderer.wanted, self.feeds[name], codes, route, direction)
                 renderer.style = None
             self._selection = self.control.revision
         self._second = unix
