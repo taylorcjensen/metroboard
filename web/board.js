@@ -109,7 +109,7 @@ function inspect() {
   const status = trains.map(t => {
     const eta = state.values.motion === 'Arrival' && t.moving && t.eta >= state.now
       ? ` · est. ${t.eta - state.now}s` : '';
-    return `${t.route} ${direction(t.direction)} · ${t.moving ? 'moving' : 'stopped'}${eta}`;
+    return `${t.mine ? 'My Train · ' : ''}${t.route} ${direction(t.direction)} · ${t.moving ? 'moving' : 'stopped'}${eta}`;
   });
   if (state?.affected?.includes(p.led)) status.push('Service disruption');
   const minute = map.rail.indexOf(p.led) + 1;
@@ -362,7 +362,15 @@ function mmss(seconds) {
 function setupLeave() {
   if (!map.rail.length) return;
   $('leavePanel').hidden = false;
-  $('leave_by').onchange = e => control('leave_by', e.target.checked);
+  for (const id of ['leave_by','my_train']) $(id).onchange = e => control(id, e.target.checked);
+  $('findMine').onclick = () => {
+    const train = state.trains.find(t => t.mine);
+    if (!train) return;
+    const p = point(train.led);
+    select(p, p.stops.find(s => s.id === train.stop.slice(0,3)));
+    magnify(4, p);
+    viewport.scrollIntoView({block:'center'});
+  };
   $('leaveTrains').onclick = () => control('effect', 'Normal (Trains)');
   for (const id of ['leave_route','leave_direction']) {
     for (const value of map.options[id]) $(id).add(new Option(value,value));
@@ -380,8 +388,9 @@ function setupLeave() {
 
 function viewLeave(v) {
   $('leave_by').checked = !!v.leave_by;
-  $('leaveControls').hidden = !v.leave_by;
-  if (!v.leave_by) return;
+  $('my_train').checked = !!v.my_train;
+  $('leaveControls').hidden = !v.leave_by && !v.my_train;
+  if ($('leaveControls').hidden) return;
   for (const id of ['leave_station','leave_route','leave_direction']) $(id).value = v[id];
   if (document.activeElement !== $('walkMin')) $('walkMin').value = Math.floor(v.walk_seconds / 60);
   if (document.activeElement !== $('walkSec')) $('walkSec').value = v.walk_seconds % 60;
@@ -392,13 +401,36 @@ function viewLeave(v) {
   $('leaveTrains').hidden = !v.power || trains;
   const times = state.leave_in;
   $('leaveStatus').textContent = !v.power ? 'Display off' :
-    !trains ? 'Countdown visible in Trains only.' :
+    !trains ? 'Visible in Trains only.' :
     !times ? 'Waiting for a fresh platform prediction…' :
-    !times.length ? 'No predicted leave times in the next 21 minutes.' :
+    !v.leave_by && state.next_leave != null ? 'Leave in ' + mmss(state.next_leave) :
+    !times.length ? (v.leave_by ? 'No predicted leave times in the next 21 minutes.' : 'No upcoming departures.') :
     'Leave in ' + times.map(mmss).join(' · ');
+  const mine = state.trains.find(t => t.mine);
+  $('findMine').hidden = !mine;
+  $('mineStatus').hidden = !v.my_train || !trains || !v.power;
+  if (!$('mineStatus').hidden) {
+    const filtered = (v.direction !== 'Both' && v.direction !== v.leave_direction) ||
+      (v.spotlight === 'Off' && v.route !== 'All trains' && v.route !== v.leave_route);
+    const signal = ['Solid', 'Quiet'].includes(v.motion) ? 'Steady ice white' : 'Two white pulses';
+    const position = mine && (mine.moving ? 'Approaching ' : 'At ') + stationLabel(mine.stop.slice(0,3));
+    $('mineStatus').textContent = filtered ? 'Your service or direction filter hides this train.' :
+      v.leave_by && v.leave_route === 'SI' ? 'Turn off the Staten Island countdown to see this train.' :
+      state.next_leave == null ? 'My Train marks the next departure you can catch.' :
+      !mine ? 'No current position for that departure. A later train won’t stand in for it.' :
+      state.affected?.includes(mine.led) ? position + ' · Amber service alert takes priority.' :
+      position + ' · ' + signal;
+  }
+  $('leaveHint').hidden = !v.leave_by;
   const flash = v.motion === 'Quiet' ? 'Quiet keeps the last dot steady.' : 'The last dot flashes for the final 30 seconds.';
   $('leaveHint').textContent = 'One dot per train moves south. Count minutes up from Tottenville. ' + flash;
 }
+
+const liveEffects = {
+  'Subway Symphony': 'Line colors play in rhythm. All sections start together, then take turns. Lights only.',
+  'Northern Lights': 'Trains glow mint. Busy corridors brighten the curtains of green and violet above them.',
+  'Breathing City': 'Blue trains are moving, gold trains are stopped. More occupied lights make the city breathe faster.'
+};
 
 function viewSettings(v) {
   viewLeave(v);
@@ -421,6 +453,7 @@ function viewSettings(v) {
   const text = deg ? 'Colors show minimum transfers from the white origin. A list rotates in order; Random draws from every station.' :
     trip ? (v.journey === 'Random' ? 'Each new trip starts where the previous one ended. White indicates a transfer.' :
     'Trips repeat in this order. White indicates a transfer.') :
+    liveEffects[v.effect] ? liveEffects[v.effect] + ' Uses current trains and your filters.' :
     v.effect === 'Heatmap' ? 'Observed train time today (UTC), all services. From blue to violet, red and gold. Restarts clear history.' :
     'Home, Express and Ripple play once, then return to trains.';
   $('effectNote').textContent = text;

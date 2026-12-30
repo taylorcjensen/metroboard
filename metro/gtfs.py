@@ -279,13 +279,15 @@ class Decoder:
         elif key == 18:
             previous = self.previous
             self.previous, vehicle = r.entity(size)
-            if self.departures is not None and self.previous:
-                self.departures.observe(r, size, self.previous[0])
             if vehicle:
                 trip, stop, status, timestamp, sequence = vehicle
-                first = previous[1] if previous and previous[0] == trip else 0
-                self.emit(trip[0], stop, status, trip[1], trip[2], timestamp,
-                          sequence, first)
+                paired = previous and previous[0] == trip
+                offset = self.emit(trip[0], stop, status, trip[1], trip[2], timestamp,
+                                   sequence, previous[1] if paired else 0)
+                if self.departures is not None and paired and trip[2] and offset is not None:
+                    self.departures.position(offset, stop, sequence, timestamp)
+            if self.departures is not None and self.previous:
+                self.departures.observe(r, size, self.previous[0])
 
     def finish(self):
         if self.error:

@@ -2,7 +2,7 @@
 
 The simulator and the ESP32-C3 application share the MTA feed rules, station lookup, train filters, animation clock and RGB renderer. The device does not need the simulator, Home Assistant or the Design Rules application. The simulator does not control a physical board.
 
-**Hardware status:** On a production NYC ESP32-C3 running MicroPython 1.25.0, USB diagnostics confirmed all eight live feeds and changing frames after LED writes. This checks the output buffer, not the light from each LED. The trial used Wi-Fi without MQTT. It did not include the native feed decoder, the added motion modes, Spotlight, service disruptions, Leave by, Six Degrees, Heatmap or Journey. The build tool does not flash a board. This is a replacement filesystem, not a Peak Hold update.
+**Hardware status:** On a production NYC ESP32-C3 running MicroPython 1.25.0, USB diagnostics confirmed all eight live feeds and changing frames after LED writes. This checks the output buffer, not the light from each LED. The trial used Wi-Fi without MQTT. It did not include the native feed decoder, the added motion modes, Spotlight, service disruptions, Leave by, My Train, Six Degrees, Heatmap, Journey or the three live light effects. The build tool does not flash a board. This is a replacement filesystem, not a Peak Hold update.
 
 ## Try the simulator
 
@@ -52,20 +52,24 @@ The board computes the order locally. It uses the static service patterns and ex
 - **Home**, **Express** and **Ripple** play once. The selector then returns to `Normal (Trains)`. **Constellation**, **Breathe**, **Rainbow**, **Comets** and **Aurora** repeat until another selection or a restart. A new selection interrupts the current effect.
 - The initial Home origin is example stop `225`, not a detected address. Select a station in the simulator to change the origin. Use `--home` when you build a provisioned device image.
 
-### Leave by
+### Leave by and My Train
 
-**Leave by** replaces the Staten Island Railway lights with a countdown in **Trains** only. It is off by default. The rest of the board still shows trains. Effects and the startup wave use the full map.
+Both switches are off by default. They use the same boarding station, train, direction and time to the platform. You can use either switch or both. They apply only to **Trains**. Effects and the startup wave use the full map.
 
-1. Turn on **Leave by** in the simulator.
+1. In the simulator, turn on **Leave by** for the Staten Island countdown or **My Train** for a marker on the map.
 2. Select the boarding station, train and direction. Use the station ID to distinguish stops with the same name. These selections are independent of the main service, direction and Spotlight filters.
 3. Set **Time to platform** in minutes and seconds. Include any extra time you want before the train departs.
 4. If an effect is running, select **Show trains**.
 
-Subtract the time to the platform from the predicted departure to get the time to leave. Count lights north from Tottenville (minute 1) to St. George (minute 21). For example, if you can leave in 3 minutes or 8 minutes, only lights 3 and 8 are on for those trains. The dots move south. A partial minute rounds up. Trains in the same minute share a light. The simulator lists the separate countdowns in minutes and seconds.
+**Leave by** replaces the Staten Island Railway lights with a countdown. Subtract the time to the platform from the predicted departure to get the time to leave. Count lights north from Tottenville (minute 1) to St. George (minute 21). For example, if you can leave in 3 minutes or 8 minutes, only lights 3 and 8 are on for those trains. The dots move south. A partial minute rounds up. Trains in the same minute share a light. The simulator lists the separate countdowns in minutes and seconds.
 
 The dots use the selected train’s line color, or warm white in **Warm white** mode. During the last 30 seconds, the southernmost light flashes twice per second. In **Quiet**, it stays steady. After the leave time passes, that train’s dot disappears. Turning off **Leave by** restores the Staten Island trains and alerts.
 
 A dark countdown can mean that no train is in range or that predictions are not available. The simulator shows which condition applies. Predictions can change. The second setting controls the time allowance, not the accuracy of MTA predictions.
+
+**My Train** marks the next departure you can catch if you leave now. Look for two ice-white pulses at the train’s reported stop. In **Quiet** and **Solid**, the light stays ice white. In the simulator, select **Find my train** to zoom to that stop. When the time to leave passes, the marker changes to the next eligible trip. It does not show a route or stay with a train after you board.
+
+A prediction can be available before a train starts. If its position is missing, old or ambiguous, the board does not mark a later train instead. The service and direction filters can hide the marker. An amber service alert takes priority at a shared light. To see the marker for a Staten Island train, turn off **Leave by**.
 
 ### Motion
 
@@ -87,6 +91,12 @@ Select **Trains** to leave a map effect. Six Degrees and Journey use the same st
 - **Journey** follows a route from start to destination. The head moves in the line color and transfers show in white. **List** repeats the station pairs in order. **Random** chooses a first station and destination. Each subsequent trip starts at the previous destination.
 - **Heatmap** shows estimated train-seconds per LED, **not** a count of arrivals. It accumulates fresh reports for all services and directions, even during other effects. Black means no activity. Blue, violet, magenta, red, orange and pale gold show increasing activity. Gold starts at twice the mean of active LEDs, with a minimum of 60 train-seconds. Each feed uses its own elapsed time between snapshots. The first snapshot and the first after a gap of more than 60 seconds each contribute 15 seconds per eligible train. A reboot or the first fresh snapshot of a new UTC day clears the history.
 
+The following three effects repeat. They use fresh train reports and the service and direction filters. With **Spotlight** on, only the selected service drives these effects. If no matching trains are available, the map is dark.
+
+- **Subway Symphony** groups trains by line color. All groups pulse together on the first beat. The groups then pulse in different rhythms. This effect has no audio.
+- **Northern Lights** shows a mint light at each reported position. Concentrations of trains brighten moving curtains of green and violet in nearby columns. Unlike **Aurora**, this effect needs train reports.
+- **Breathing City** makes the occupied lights brighten and dim together. Blue indicates motion. Gold indicates a stopped train, including at a light with both indications. More occupied lights increase the rate. The original **Breathe** effect still uses the full map at a fixed rate.
+
 To edit a list in the simulator, select **Six Degrees** or **Journey**, then **List**. Select the station or the start and destination. Select **Add station** or **Add journey**. Use **↑** and **↓** to change the order. Use **×** to remove an entry. Keep 1 to 16 entries in each list. Simulator lists do not change the physical board.
 
 ## Data source and limits
@@ -107,7 +117,9 @@ The simulator uses the portable decoder. It keeps the trip ID, service date, seq
 
 On the C3, the optional native decoder reads matching pairs of trip updates and vehicle reports directly into these records. It uses the same 4096-byte buffer as the portable decoder. If a pair does not fit or the layout differs, the portable decoder resumes at the first unprocessed field. It handles the rest of that response without another request. The next feed starts with the native decoder again. Both paths enforce the same vehicle limit and publish only complete snapshots.
 
-**Leave by** reads [trip updates](https://gtfs.org/documentation/realtime/reference/#message-tripupdate) in the existing feed for the selected service. Only that feed needs the portable decoder for this feature. There are no extra requests. The board requires a matching route and platform, a departure timestamp and a subsequent stop in the update. It ignores canceled trips, skipped stops and expired snapshots. It does not need a vehicle report at the selected station. After a selection change, the lights can stay dark until the next matching feed refresh.
+**Leave by** and **My Train** read [trip updates](https://gtfs.org/documentation/realtime/reference/#message-tripupdate) in the existing feed for the selected service. Only that feed needs the portable decoder for these switches. There are no extra requests. The board requires a matching route and platform, a departure timestamp and a subsequent stop in the update. It ignores canceled trips, skipped stops and expired snapshots. It does not need a vehicle report at the selected station. After a selection change, the lights can stay dark until the next matching feed refresh.
+
+For **My Train**, the vehicle report must immediately follow the trip update. The route, trip ID and service date must match. The report must have the correct direction and a stop sequence at or before the boarding stop. At the boarding sequence, the platform must also match. The board rejects vehicle positions more than 60 seconds old or more than 30 seconds ahead of its clock. It keeps only an offset and a timestamp for each match.
 
 **Arrival** uses the portable decoder to read matching stop predictions. After you select it, each service gets predictions at its next refresh. The optional native LED renderer still runs. The offline demo uses synthetic predictions. Replay uses predictions from the recording and holds feed time fixed.
 
@@ -153,7 +165,7 @@ The tool prompts for Wi-Fi credentials and an optional MQTT broker. Leave the br
 
 ## Device controls and recovery
 
-The target is the production NYC panel with a GRB strip on GPIO 0, 464 front LEDs and 13 rear indicators. The active-low buttons, from top to bottom, control color (GPIO 3), brightness (1), motion (4), feed cadence (5) and direction (6). When the display is off, the first press wakes it. A press shows the current settings on the rear indicators. The motion button cycles through Pulse, Organic, Arrival, Quiet and Solid. The two motion indicators group the first three modes as animated and the last two as steady. Use MQTT for Spotlight, service disruptions, Leave by, map effects and lists on the physical board. The device saves display preferences and lists after changes stop. It does not save an active effect or Heatmap history.
+The target is the production NYC panel with a GRB strip on GPIO 0, 464 front LEDs and 13 rear indicators. The active-low buttons, from top to bottom, control color (GPIO 3), brightness (1), motion (4), feed cadence (5) and direction (6). When the display is off, the first press wakes it. A press shows the current settings on the rear indicators. The motion button cycles through Pulse, Organic, Arrival, Quiet and Solid. The two motion indicators group the first three modes as animated and the last two as steady. Use MQTT for Spotlight, service disruptions, Leave by, My Train, map effects and lists on the physical board. The device saves display preferences and lists after changes stop. It does not save an active effect or Heatmap history.
 
 On a provisioned board, startup reserves and releases two unconnected TLS buffers to leave room for Wi-Fi as the MicroPython heap grows. The device synchronizes its clock before it starts verified HTTPS.
 
@@ -171,7 +183,7 @@ Use a trusted private LAN. The client uses plaintext MQTT 3.1.1, not TLS. Use a 
 
 With [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/) enabled, the device advertises a [light](https://www.home-assistant.io/integrations/light.mqtt/) for power and brightness, [selects](https://www.home-assistant.io/integrations/select.mqtt/) for display settings and [text fields](https://www.home-assistant.io/integrations/text.mqtt/) for the two lists. Discovery, state and availability are retained. Send commands without retention at QoS 0.
 
-The **Leave by** [switch](https://www.home-assistant.io/integrations/switch.mqtt/) is separate from display power. Select the boarding station, train and direction. Set **Time to platform** as a [number](https://www.home-assistant.io/integrations/number.mqtt/) of whole seconds. Then turn on **Leave by**. The board saves these settings.
+The **Leave by** and **My Train** [switches](https://www.home-assistant.io/integrations/switch.mqtt/) are separate from display power. Select the boarding station, train and direction. Set **Time to platform** as a [number](https://www.home-assistant.io/integrations/number.mqtt/) of whole seconds. Then turn on one or both switches. The board saves these settings.
 
 Use the topics below after the prefix `metroboard/metroboard_nyc/set/`. For a list, send its contents first, select `List` for the rotation, then select the effect. For example, send `301>127,127>R27` to `pairs`, `List` to `journey` and `Journey` to `effect`.
 
@@ -181,11 +193,12 @@ Use the topics below after the prefix `metroboard/metroboard_nyc/set/`. For a li
 | `motion` | `Pulse`, `Organic`, `Arrival`, `Quiet` or `Solid` |
 | `disruptions` | `Off` or `On` |
 | `leave_by` | `ON` or `OFF` |
+| `my_train` | `ON` or `OFF` |
 | `leave_station` | Named station option or exact parent stop ID, e.g. `225` |
 | `leave_route` | Exact service ID, e.g. `3` |
 | `leave_direction` | `Northbound` or `Southbound` |
 | `walk_seconds` | Whole seconds from `0` to `5999` |
-| `effect` | `Six Degrees`, `Heatmap`, `Journey`, `Normal (Trains)` or another effect label |
+| `effect` | `Subway Symphony`, `Northern Lights`, `Breathing City`, `Six Degrees`, `Heatmap`, `Journey`, `Normal (Trains)` or another effect label |
 | `degrees` | `Home`, `List` or `Random` |
 | `stations` | Parent stop IDs, e.g. `301,225,A15,631,S09` |
 | `journey` | `List` or `Random` |

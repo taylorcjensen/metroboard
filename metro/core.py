@@ -14,6 +14,7 @@ ROUTES = ("1", "2", "3", "4", "5", "6", "6X", "7", "7X", "A", "B", "C", "D",
 _CODES = bytes(2 * lights.PALETTE[route] for route in ROUTES)
 NORMAL = "Normal (Trains)"
 ALL = "All trains"
+CITY = ("Subway Symphony", "Northern Lights", "Breathing City")
 OPTIONS = {
     "color": ("Line colors", "Warm white"),
     "direction": ("Both", "Northbound", "Southbound"),
@@ -24,7 +25,7 @@ OPTIONS = {
     "degrees": ("Home", "List", "Random"),
     "journey": ("Random", "List"),
     "effect": (NORMAL, "Home", "Express", "Ripple", "Constellation", "Breathe",
-               "Rainbow", "Comets", "Aurora", "Six Degrees", "Heatmap", "Journey", WAVE),
+               "Rainbow", "Comets", "Aurora", "Six Degrees", "Heatmap", "Journey") + CITY + (WAVE,),
     "cadence": ("Fast", "Standard", "Slow"),
 }
 TICK_MASK = (1 << 29) - 1
@@ -73,7 +74,7 @@ class Control:
         for field in self.options:
             self.values[field] = self.options[field][0]
         if self.rail:
-            self.values.update(leave_by=False, leave_station=self._home, leave_route="3",
+            self.values.update(leave_by=False, my_train=False, leave_station=self._home, leave_route="3",
                                leave_direction="Southbound", walk_seconds=5 * 60)
         if atlas.network:
             self.values["origin"] = "301" if atlas.find("301") >= 0 else atlas.parent(0)
@@ -113,7 +114,7 @@ class Control:
             value = self._list(value, field == "pairs")
             if value is None:
                 return False
-        elif field == "leave_by":
+        elif field in ("leave_by", "my_train"):
             if not self.rail or type(value) is not bool:
                 return False
         elif field == "walk_seconds":
@@ -177,8 +178,8 @@ class Control:
             self.restart += 1
             self.start = None
         self.values[field] = value
-        if field in ("leave_by", "leave_station", "leave_route", "leave_direction"):
-            if self.values["leave_by"]:
+        if field in ("leave_by", "my_train", "leave_station", "leave_route", "leave_direction"):
+            if self.values["leave_by"] or self.values["my_train"]:
                 from .leave import target
                 self.watch = target(self.values)
             else:
@@ -266,6 +267,7 @@ class Batch:
         self.entries.append((ROUTES.index(route) << 2) | status)
         if self.details is not None:
             self.details.append((trip, date, timestamp, sequence))
+        return len(self.entries) - 3  # offset for an optional platform prediction
 
     def seal(self, stamp):
         if not stamp or self.stamp:
@@ -369,6 +371,8 @@ class Board:
                 for name in active:
                     lights._c3.project(renderer.wanted, self.feeds[name], codes, route, direction)
                 renderer.style = None
+            if self.scene_key and self.scene_key[0] in CITY:
+                renderer.scene.update()
             self._selection = self.control.revision
         watch = self.control.watch
         if watch is None:
@@ -407,6 +411,9 @@ class Board:
                 from .heatmap import Heatmap
                 self.heat = Heatmap(self.atlas)
             self.renderer.scene = self.heat
+        elif effect in CITY:
+            from .city import City
+            self.renderer.scene = City(self.renderer, effect)
         self.scene_key = (effect, c.restart)
 
     def draw(self, ms, unix, floor=0):

@@ -17,11 +17,12 @@ from .core import MAX_WALK
 _SELECTS = ('color', 'route', 'direction', 'motion', 'effect')
 _ORIGINS = "origins.json"
 _MAP_FIELDS = ("spotlight", "disruptions", "degrees", "journey", "stations", "pairs",
-               "leave_by", "leave_station", "leave_route", "leave_direction", "walk_seconds")
+               "leave_by", "my_train", "leave_station", "leave_route", "leave_direction", "walk_seconds")
+_SWITCHES = ("leave_by", "my_train")
 _LISTS = ("stations", "pairs")
 _NAMES = {"degrees": "Six Degrees rotation", "journey": "Journey rotation",
           "stations": "Six Degrees stations", "pairs": "Journey pairs",
-          "leave_by": "Leave by", "leave_station": "Leave by station",
+          "leave_by": "Leave by", "my_train": "My Train", "leave_station": "Leave by station",
           "leave_route": "Leave by train", "leave_direction": "Leave by direction",
           "walk_seconds": "Time to platform"}
 
@@ -141,7 +142,7 @@ def _command(control, topics, body):
     data = body[end:]
     if not field or not data:
         return
-    if field in ('power', 'leave_by'):
+    if field == 'power' or field in _SWITCHES:
         if data not in (b'ON', b'OFF'):
             return
         value = data == b'ON'
@@ -218,7 +219,7 @@ async def _discover(writer, control, prefix, board, base, availability):
             item['brightness_command_topic'] = base + 'set/brightness'
             item['brightness_state_topic'] = base + 'state/brightness'
             item['brightness_scale'] = 255
-        elif field == 'leave_by':
+        elif field in _SWITCHES:
             component = 'switch'
             item['payload_on'] = 'ON'
             item['payload_off'] = 'OFF'
@@ -245,7 +246,7 @@ async def _sync(writer, control, base, previous):
     for field in ('power', 'brightness') + _fields(control):
         value = control.values[field]
         if previous.get(field) != value:
-            if field in ('power', 'leave_by'):
+            if field == 'power' or field in _SWITCHES:
                 payload = 'ON' if value else 'OFF'
             elif field in ('origin', 'leave_station'):
                 payload = _origin_label(value)

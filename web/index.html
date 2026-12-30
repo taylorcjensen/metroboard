@@ -75,6 +75,9 @@
               <input id="leave_by" type="checkbox" role="switch">
             </label>
           </div>
+          <label class="row switch" for="my_train">My Train
+            <input id="my_train" type="checkbox" role="switch">
+          </label>
           <div class="tour" id="leaveControls" hidden>
             <label for="leave_station">Boarding station</label>
             <select id="leave_station"></select>
@@ -89,6 +92,8 @@
               <label><input id="walkSec" type="number" required min="0" max="59" inputmode="numeric"> sec</label>
             </div>
             <div id="leaveStatus" role="timer"></div>
+            <p id="mineStatus" hidden></p>
+            <button id="findMine" hidden>Find my train</button>
             <button id="leaveTrains" hidden>Show trains</button>
             <p id="leaveHint"></p>
           </div>

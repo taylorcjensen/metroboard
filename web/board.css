@@ -78,13 +78,14 @@ button:hover:enabled, .choice:hover span, select:hover { background: #343531; bo
 #disruptions { flex: none }
 #alertNote, #leaveWarning { color: #ffb95e }
 #leavePanel hr { margin-bottom: 12px }
-#leavePanel h2 label, .walk span { font-size: inherit; color: inherit }
+#leavePanel h2 label, #leavePanel label[for=my_train], .walk span { font-size: inherit; color: inherit }
 .leaveService { display: grid; gap: 10px; grid-template-columns: minmax(0,1fr) minmax(0,2fr) }
 .leaveService select { display: block; margin-top: 4px; font-size: 15px }
 .walk { flex-wrap: wrap; gap: 6px }
 .walk input { max-width: 62px; padding: 6px; font-variant-numeric: tabular-nums; font-size: 16px }
 #leaveStatus { color: var(--gold); font-weight: 600; font-variant-numeric: tabular-nums }
 #leaveTrains { color: var(--gold) }
+#mineStatus, #findMine { color: #c6efff }
 .tour { display: grid; gap: 8px; min-width: 0 }
 .tour h3 { font-size: 14px; margin: 0 }
 .tour select { width: 100%; text-overflow: ellipsis }

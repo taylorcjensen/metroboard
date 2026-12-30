@@ -47,13 +47,13 @@ class _Prediction(gtfs._Reader):
 
     def emit(self, route, stop, status, trip, date, timestamp, sequence, first):
         batch = self.batch
-        before = len(batch.entries)
-        batch.emit(route, stop, status, trip, date, timestamp, sequence, first)
-        if len(batch.entries) != before:
+        offset = batch.emit(route, stop, status, trip, date, timestamp, sequence, first)
+        if offset is not None:
             eta = 0
             if sequence and date and self.identity == (route, trip, date):
                 eta = self.arrival(sequence, stop)
             batch.eta.append(eta)
+        return offset
 
 
 class Decoder(gtfs.Decoder):

@@ -57,7 +57,8 @@ class Simulator:
         elif demo:
             self.frozen = self.demo_epoch = unix()
             self.examples = {}
-            for route, stops, _ in sorted(services, key=lambda row: -row[2]):
+            self.patterns = sorted(services, key=lambda row: -row[2])
+            for route, stops, _ in self.patterns:
                 self.examples.setdefault(route, stops)
         self.frame = b""
         self.render()
@@ -93,6 +94,8 @@ class Simulator:
                            "demo-%s-%s" % (route, offset), "", 0, 2, 0)
         # Keep demo observations separate from real MTA forecasts and alerts.
         watch = self.board.control.watch
+        if self.loaded_watch and watch != self.loaded_watch:
+            self.board.feeds.pop(self.loaded_watch[0], None)
         if watch:
             name, route, platform = watch
             part = stage if name == "irt" else self.board.stage()
@@ -106,8 +109,24 @@ class Simulator:
                 first = self.demo_anchor + (5 + 3) * 60
                 first += max(0, (self.frozen - first) // gap) * gap
                 end = self.frozen + MAX_WALK + len(self.board.control.rail) * 60
+                path = next(stops for line, stops, _ in self.patterns
+                            if line == route and platform[:3] in stops[:-1])
+                if platform[-1] == "S":
+                    path = path[::-1]
+                index = path.index(platform[:3])
                 for due in range(first, end + gap, gap):
                     part.departures.times.append(due)
+                    seconds = due - self.frozen
+                    if not 0 <= seconds <= 16 * 60:
+                        continue
+                    # Synthetic approaching trains, with stable identities
+                    # and a current stop distinct from the boarding stop.
+                    pos = max(0, index - seconds // 180)
+                    stop = path[pos] + platform[-1]
+                    offset = part.emit(route, stop, 1 if seconds < 30 else 2,
+                                       "demo-watch-%s" % due, "demo", self.frozen, pos + 2, 0)
+                    part.departures.sequence = index + 2
+                    part.departures.position(offset, stop, pos + 2, self.frozen)
             if part is not stage:
                 self.board.commit(name, part, self.frozen, self.frozen)
         stage.eta = [self.frozen + 1 + (j * 19 + step * 7) % 120
@@ -148,11 +167,15 @@ class Simulator:
         board.refresh(now)
         countdown = board.renderer.countdown
         rail = ()
-        leave_in = None
+        leave_in = next_leave = mine = None
         if countdown and board.control.values["effect"] == NORMAL:
-            rail = countdown.rail
+            if board.control.values["leave_by"]:
+                rail = countdown.rail
             if countdown.times is not None:
                 leave_in = sorted(countdown.remaining())
+                next_leave = countdown.next_in
+                if countdown.offset is not None:
+                    mine = board.control.watch[0], countdown.offset // 3
         trains, feeds = [], []
         for name in FEEDS:
             part = board.feeds.get(name)
@@ -169,14 +192,14 @@ class Simulator:
                     continue
                 trip, date, seen, sequence = part.details[i]
                 d = "S" if key & 1 else "N"
-                trains.append(dict(led=led, route=route, direction=d,
+                trains.append(dict(led=led, route=route, direction=d, mine=mine == (name, i),
                                    stop=board.atlas.parent(key >> 1) + d, moving=moving,
                                    trip=trip, date=date, timestamp=seen, sequence=sequence,
                                    eta=part.eta[i] if hasattr(part, "eta") else 0))
         alerts = board.current_alerts(now)
         return dict(values=board.control.values, revision=board.control.revision, mode=self.mode,
                     feeds=feeds, trains=trains, visible=len(trains), now=now,
-                    home_stop=board.control.home_name(), leave_in=leave_in,
+                    home_stop=board.control.home_name(), leave_in=leave_in, next_leave=next_leave,
                     scene_origin=getattr(board.renderer.scene, "origin", None),
                     destination=getattr(board.renderer.scene, "destination", None),
                     affected=([i for i, value in enumerate(alerts) if value and i not in rail]

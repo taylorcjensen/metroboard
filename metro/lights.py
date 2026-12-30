@@ -364,14 +364,16 @@ class Renderer:
             self._trains((now_ms - self.last) & _MASK, settings)
             self.last = now_ms
             self.in_effect = False
+            if self.countdown is not None and not spread:
+                self.countdown.mark(buf, settings, now_ms)
             if self.alerts is not None:
                 from .disruptions import overlay
                 overlay(buf, self.alerts, now_ms, settings["motion"] == "Quiet")
             # Reserve the entire rail only in Trains, after alerts and before
             # the global dimmer and current limit. Never modify train history.
-            if self.countdown is not None and not spread:
+            if self.countdown is not None and not spread and settings["leave_by"]:
                 self.countdown.draw(buf, settings, now_ms)
-        elif self.scene is not None and effect in ("Six Degrees", "Journey", "Heatmap"):
+        elif self.scene is not None:
             self.in_effect = True
             self.scene.draw(buf, max(0, effect_ms))
         else:

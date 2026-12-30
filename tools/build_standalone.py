@@ -13,7 +13,7 @@ import tempfile
 
 from tools.local_atlas import DEFAULT, ROOT, load
 
-MODULES = ("__init__", "arrival", "atlas", "broker", "core", "degrees", "disruptions",
+MODULES = ("__init__", "arrival", "atlas", "broker", "city", "core", "degrees", "disruptions",
            "fetch", "gtfs", "heatmap", "journey", "leave", "lights", "panel", "quiet",
            "runtime", "spotlight", "wave")
 NATIVE = ("c3", "c3_gtfs")

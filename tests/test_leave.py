@@ -156,7 +156,7 @@ class LeaveBy(unittest.TestCase):
     def test_settings_and_all_service_feeds(self):
         c = board().control
         before = c.saved()
-        for key, value in (("leave_by", 1), ("leave_station", "Random"), ("leave_station", "111N"),
+        for key, value in (("leave_by", 1), ("my_train", "ON"), ("leave_station", "Random"), ("leave_station", "111N"),
                            ("leave_station", "BAD"), ("leave_direction", "Both"), ("leave_route", "All trains"),
                            ("walk_seconds", -1), ("walk_seconds", True), ("walk_seconds", 6000)):
             self.assertFalse(c.change(key, value))
@@ -166,6 +166,8 @@ class LeaveBy(unittest.TestCase):
             self.assertIn(c.watch[0], FEEDS)
         self.assertEqual(c.watch, ("si", "SI", "225S"))
         c.change("walk_seconds", 123)
+        c.change("my_train", True)
+        c.change("leave_by", False)
         other = board().control
         other.change("leave_by", False)
         with patch.object(runtime, "_read", return_value=c.saved()):
@@ -215,7 +217,11 @@ class Discovery(unittest.IsolatedAsyncioTestCase):
                                        ("leave_station", b"Random"), ("leave_by", b"1")):
                     broker._command(c, {b"set": field}, topic + payload)
                 self.assertIs(c.values["leave_by"], False)
+                broker._command(c, {b"set": "my_train"}, topic + b"ON")
+                self.assertEqual(c.watch, ("irt", "3", "111S"))
                 await broker._sync(w, c, "base/", {})
+                broker._command(c, {b"set": "my_train"}, topic + b"OFF")
+                self.assertIsNone(c.watch)
                 broker._command(c, {b"set": "leave_by"}, topic + b"ON")
                 self.assertIs(c.values["leave_by"], True)
         reader = asyncio.StreamReader()
@@ -230,6 +236,9 @@ class Discovery(unittest.IsolatedAsyncioTestCase):
         switch = json.loads(packets["ha/switch/nyc/leave_by/config"])
         self.assertEqual(switch["command_topic"], "base/set/leave_by")
         self.assertEqual(packets[switch["state_topic"]], "OFF")
+        mine = json.loads(packets["ha/switch/nyc/my_train/config"])
+        self.assertEqual(mine["command_topic"], "base/set/my_train")
+        self.assertEqual(packets[mine["state_topic"]], "ON")
         station = json.loads(packets["ha/select/nyc/leave_station/config"])
         self.assertNotIn("Random", station["options"])
         self.assertEqual(packets[station["state_topic"]], "111 St 111 (3)")
