@@ -106,7 +106,12 @@ function inspect() {
   }
   const trains = state?.trains.filter(t => t.led === p.led) || [];
   const service = p.stops.map(s => `${s.borough} · ${s.routes}`).join(' / ');
-  const status = trains.map(t => `${t.route} ${direction(t.direction)} · ${t.moving ? 'moving' : 'stopped'}`);
+  const status = trains.map(t => {
+    const eta = state.values.motion === 'Arrival' && t.moving && t.eta >= state.now
+      ? ` · est. ${t.eta - state.now}s` : '';
+    return `${t.route} ${direction(t.direction)} · ${t.moving ? 'moving' : 'stopped'}${eta}`;
+  });
+  if (state?.affected?.includes(p.led)) status.push('Service disruption');
   const text = [names(p), `LED ${p.led}`, service, status.join('  /  ') || 'No matching trains'];
   if ($('station').dataset.last === JSON.stringify(text) && $('station').firstElementChild) return;
   $('station').dataset.last = JSON.stringify(text);
@@ -237,15 +242,15 @@ function setupNavigation() {
 
 function updateHome() {
   const current = point(state?.values.home);
-  $('home').textContent = current ? `Home: ${names(current)} · LED ${current.led}` : 'No home station';
+  $('home').textContent = current ? `Home: ${stationLabel(state.home_stop)} · LED ${current.led}` : 'No home station';
   $('home').disabled = !current;
   const stop = homeStop;
-  $('setHome').hidden = !stop || selected === current;
+  $('setHome').hidden = !stop || stop.id === state.home_stop;
   $('setOrigin').hidden = !stop || state.values.origin === stop.id;
   if (stop) {
     $('setOrigin').textContent = `Start at ${stop.name} · ${stop.id} (${stop.routes})`;
     $('setOrigin').onclick = () => control('origin', stop.id);
-    $('setHome').textContent = `Set ${stop.name} as home`;
+    $('setHome').textContent = `Set ${stop.name} · ${stop.id} as home`;
     $('setHome').onclick = () => control('home', stop.id);
   }
 }
@@ -286,16 +291,119 @@ function showLevel() {
 }
 
 const stations = [];
+const labels = new Map();
+const motionHints = {
+  Pulse: 'Moving trains pulse. Stopped trains finish their pulse and hold.',
+  Organic: 'Each moving light has its own rhythm. Shared stops keep their turns.',
+  Arrival: 'Pulses quicken in the last two minutes before a predicted arrival. Without an estimate, trains pulse normally.',
+  Quiet: 'Gentle position fades. Shared colors blend and stay still.',
+  Solid: 'No brightness pulses. Shared colors still take turns.'
+};
+
+function listKey() {
+  return state.values.effect === 'Journey' ? 'pairs' : 'stations';
+}
+function stationLabel(code) {
+  return labels.get(code) || code;
+}
+function saveList(items) {
+  control(listKey(), items.join(','));
+}
+function appendEnabled() {
+  const pair = listKey() === 'pairs';
+  $('append').disabled = state.values[listKey()].split(',').length >= 16 ||
+    (pair && $('from').value === $('to').value);
+}
+function playlist(v, pair) {
+  const key = listKey();
+  const ids = v[key].split(',');
+  const list = $('items');
+  if (list.dataset.current === key + v[key]) return;
+  list.dataset.current = key + v[key];
+  list.replaceChildren();
+  ids.forEach((id, index) => {
+    const li = document.createElement('li');
+    const label = document.createElement('span');
+    label.textContent = id.split('>').map(stationLabel).join(' → ');
+    li.append(label);
+    for (const [glyph, action, offset] of [['↑','Move up',-1],['↓','Move down',1],['×','Remove',0]]) {
+      const button = document.createElement('button');
+      button.textContent = glyph;
+      button.setAttribute('aria-label', action+' · '+label.textContent);
+      const target = index + offset;
+      button.disabled = offset ? target < 0 || target >= ids.length : ids.length === 1;
+      button.onclick = () => {
+        if (pending) return;
+        const next = [...ids];
+        if (offset) [next[index],next[target]] = [next[target],next[index]];
+        else next.splice(index,1);
+        saveList(next);
+      };
+      li.append(button);
+    }
+    list.append(li);
+  });
+  document.querySelector('label[for=from]').textContent = pair ? 'Start' : 'Station';
+  $('to').hidden = document.querySelector('label[for=to]').hidden = !pair;
+  $('append').textContent = pair ? 'Add journey' : 'Add station';
+  appendEnabled();
+}
+
+function viewSettings(v) {
+  $('spotlight').value = v.spotlight;
+  $('focus3').setAttribute('aria-pressed',String(v.spotlight === '3'));
+  $('focusNote').textContent = v.spotlight !== 'Off' ?
+    `Other services are dim warm white. Turn Spotlight off to restore ${v.route}, or choose a new service.` : '';
+  $('motionNote').textContent = motionHints[v.motion];
+  $('disruptions').checked = v.disruptions === 'On';
+  $('alertNote').hidden = !$('disruptions').checked;
+  $('alertNote').textContent = !v.power ? 'Updates paused.' : state.mode === 'replay' ?
+    'No alert data in this recording.' : state.mode === 'demo' ? 'Demo alert at 125 St · A15.' :
+    state.affected ? `Amber marks ${state.affected.length} affected lights in Trains. Not all disruptions are closures.` :
+    state.alert_error ? 'Alerts unavailable. Retrying automatically.' : 'Waiting for the next MTA alerts snapshot.';
+  const deg = v.effect === 'Six Degrees', trip = v.effect === 'Journey';
+  $('degreesPanel').hidden = !deg;
+  $('journeyPanel').hidden = !trip;
+  $('playlist').hidden = !(deg && v.degrees === 'List' || trip && v.journey === 'List');
+  if (!$('playlist').hidden) playlist(v, trip);
+  const text = deg ? 'Colors show minimum transfers from the white origin. A list rotates in order; Random draws from every station.' :
+    trip ? (v.journey === 'Random' ? 'Each new trip starts where the previous one ended. White indicates a transfer.' :
+    'Trips repeat in this order. White indicates a transfer.') :
+    v.effect === 'Heatmap' ? 'Observed train time today (UTC), all services. From blue to violet, red and gold. Restarts clear history.' :
+    'Home, Express and Ripple play once, then return to trains.';
+  $('effectNote').textContent = text;
+  $('playing').textContent = (deg || trip) && state.scene_origin ?
+    [state.scene_origin, state.destination].filter(Boolean).map(stationLabel).join(' → ') : '';
+}
+
 function setupControls() {
   for (const p of map.leds) for (const s of p.stops) stations.push({p, s});
   stations.sort((a,b) => a.s.name.localeCompare(b.s.name, 'en', {numeric:true}));
   $('origin').add(new Option('Random station on each start', 'Random'));
   for (const {s} of stations) {
-    $('origin').add(new Option(`${s.name} · ${s.routes} · ${s.id}`, s.id));
+    const label = `${s.name} · ${s.routes} · ${s.id}`;
+    labels.set(s.id, label);
+    for (const id of ['origin','from','to']) $(id).add(new Option(label, s.id));
+  }
+  $('from').value = '301';
+  $('to').value = '127';
+  $('from').onchange = $('to').onchange = appendEnabled;
+  $('append').onclick = () => {
+    if (pending) return;
+    const key = listKey(), items = state.values[key].split(',');
+    items.push($('from').value + (key === 'pairs' ? '>' + $('to').value : ''));
+    saveList(items);
+    if (key === 'pairs') $('from').value = $('to').value;
+  };
+  for (const [i,rgb] of map.degrees.entries()) {
+    const swatch = document.createElement('span');
+    swatch.style.setProperty('--swatch', 'rgb('+rgb.join(',')+')');
+    swatch.textContent = i === 0 ? 'Direct' : i === 6 ? '6+' : String(i);
+    $('degreesLegend').append(swatch);
   }
   $('origin').onchange = e => control('origin', e.target.value);
   $('replay').onclick = () => control('effect','Transfer wave');
-  for (const [field,label] of Object.entries({color:'Color', motion:'Motion', direction:'Direction', effect:'Effect'})) {
+  for (const [field,label] of Object.entries({color:'Color', motion:'Motion', direction:'Direction', effect:'Effect', degrees:'Six Degrees origin', journey:'Journey playback'})) {
     const group = $(field);
     group.setAttribute('role','radiogroup');
     group.setAttribute('aria-label',label);
@@ -314,9 +422,16 @@ function setupControls() {
       group.append(choice);
     }
   }
+  const focusOption = new Option('All trains · Spotlight', '');
+  focusOption.disabled = focusOption.hidden = true;
+  $('route').add(focusOption);
   for (const value of map.options.route) $('route').add(new Option(value,value));
   $('route').onchange = e => control('route', e.target.value);
-  $('three').onclick = () => control('route', $('route').value === '3' ? 'All trains' : '3');
+  $('three').onclick = () => control('route', $('route').value === '3' && state.values.spotlight === 'Off' ? 'All trains' : '3');
+  for (const value of map.options.spotlight) $('spotlight').add(new Option(value,value));
+  $('spotlight').onchange = e => control('spotlight',e.target.value);
+  $('focus3').onclick = () => control('spotlight', $('spotlight').value === '3' ? 'Off' : '3');
+  $('disruptions').onchange = e => control('disruptions',e.target.checked ? 'On' : 'Off');
   $('power').onchange = e => control('power', e.target.checked);
   $('brightness').oninput = () => { adjusting = true; showLevel(); };
   $('brightness').onchange = e => {
@@ -341,13 +456,14 @@ function render(next) {
     $('brightness').value = values.brightness;
     showLevel();
   }
-  $('route').value = values.route;
+  viewSettings(values);
+  $('route').value = values.spotlight === 'Off' ? values.route : '';
   $('origin').value = values.origin;
   $('replay').disabled = !values.power;
   const source = state.wave_origin && stations.find(({s}) => s.id === state.wave_origin)?.s;
   $('waveNote').textContent = source ? `Spreading from ${source.name} · ${source.routes}` :
     'On startup and wake, the wave follows service and transfer connections.';
-  $('three').setAttribute('aria-pressed', String(values.route === '3'));
+  $('three').setAttribute('aria-pressed', String(values.spotlight === 'Off' && values.route === '3'));
   for (const radio of document.querySelectorAll('.choice input')) {
     radio.checked = radio.value === values[radio.name];
   }

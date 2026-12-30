@@ -71,6 +71,11 @@ class Heatmap:
         self.dirty = False
         self.fading = True
 
+    def release(self):
+        # Only the counts and watermarks persist while other scenes play.
+        self.target = self.rgb = self.tick = None
+        self.dirty = True
+
     def draw(self, frame, elapsed_ms):
         if self.rgb is None:
             self.target = bytearray(len(frame))

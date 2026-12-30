@@ -49,13 +49,24 @@
         <input id="brightness" type="range" min="1" max="255">
         <div id="color"></div>
         <div id="motion"></div>
+        <p id="motionNote"></p>
         <hr>
         <div class="row">
           <h2><label for="route">Service</label></h2>
           <button id="three" aria-pressed="false">Only <b>3</b></button>
         </div>
         <select id="route"></select>
+        <div class="row">
+          <label for="spotlight">Spotlight</label>
+          <button id="focus3" aria-pressed="false">Spotlight 3</button>
+          <select id="spotlight"></select>
+        </div>
+        <p id="focusNote"></p>
         <div id="direction"></div>
+        <label class="row switch" for="disruptions">Service disruptions
+          <input id="disruptions" type="checkbox" role="switch">
+        </label>
+        <p id="alertNote" hidden></p>
         <hr>
         <div class="row">
           <h2><label for="origin">Startup station</label></h2>
@@ -66,7 +77,27 @@
         <hr>
         <h2>Effects</h2>
         <div id="effect"></div>
-        <p id="effectNote">Home sends a warm wave from your station. Home, Express and Ripple play once, then return to trains.</p>
+        <p id="effectNote"></p>
+        <div class="tour" id="degreesPanel" hidden>
+          <h3>Six Degrees · start from</h3>
+          <div id="degrees"></div>
+          <div id="degreesLegend" class="legend" aria-label="Transfers"></div>
+        </div>
+        <div class="tour" id="journeyPanel" hidden>
+          <h3>Journey · playback</h3>
+          <div id="journey"></div>
+        </div>
+        <p id="playing" aria-live="polite"></p>
+        <div class="tour" id="playlist" hidden>
+          <ol id="items" aria-label="Play order"></ol>
+          <div class="tour">
+            <label for="from">Station</label>
+            <select id="from"></select>
+            <label for="to">Destination</label>
+            <select id="to"></select>
+            <button id="append">Add station</button>
+          </div>
+        </div>
         <hr>
         <h2><label for="search">Station search</label></h2>
         <button id="home" title="Inspect current home station"></button>

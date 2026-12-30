@@ -57,10 +57,10 @@ button, .choice span { font-size: 14px; font-weight: 550 }
 button:hover:enabled, .choice:hover span, select:hover { background: #343531; border-color: #77766e }
 :focus-visible, .choice input:focus-visible + span { outline: 2px solid var(--gold); outline-offset: 2px }
 :disabled:not(fieldset) { opacity: .55; cursor: default }
-#power { appearance: none; border-radius: 99px; padding: 3px; width: 45px; min-height: 0; margin: 0; background: #52534e }
-#power::before { content: ''; display: block; width: 19px; height: 19px; border-radius: 50%; background: var(--ink) }
-#power:checked { background: var(--gold) }
-#power:checked::before { background: #171817; transform: translateX(18px) }
+.switch input { appearance: none; border-radius: 99px; padding: 3px; width: 45px; min-height: 0; margin: 0; background: #52534e }
+.switch input::before { content: ''; display: block; width: 19px; height: 19px; border-radius: 50%; background: var(--ink) }
+.switch input:checked { background: var(--gold) }
+.switch input:checked::before { background: #171817; transform: translateX(18px) }
 #brightness { accent-color: var(--gold); padding: 0; min-height: 24px; margin: -6px 0 0; width: 100% }
 #level { font-variant-numeric: tabular-nums; color: var(--gold) }
 .choices { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 5px }
@@ -70,6 +70,24 @@ button:hover:enabled, .choice:hover span, select:hover { background: #343531; bo
 .choice input:checked + span, button[aria-pressed=true] { background: #493925; border-color: #be975e; color: var(--gold) }
 #three { padding: 6px 10px; gap: 6px }
 #three b { color: white; background: #d72d27; height: 22px; width: 22px; font-size: 16px }
+#motion { grid-auto-flow: row; grid-template-columns: repeat(6,1fr) }
+#motion .choice { grid-column: span 2 }
+#motion .choice:nth-child(n+4) { grid-column: span 3 }
+#focus3, #append, #playing { color: var(--gold) }
+#spotlight { min-width: 70px }
+#disruptions { flex: none }
+#alertNote { color: #ffb95e }
+.tour { display: grid; gap: 8px; min-width: 0 }
+.tour h3 { font-size: 14px; margin: 0 }
+.tour select { width: 100%; text-overflow: ellipsis }
+.tour label { color: var(--dim); font-size: 13px }
+#items { display: grid; gap: 4px; list-style: none; margin: 0; padding: 0 }
+#items li { display: flex; align-items: center; gap: 4px; font-size: 13px; border-bottom: 1px solid var(--edge); padding: 6px 0 }
+#items span { flex: 1; min-width: 0; overflow-wrap: anywhere }
+#items button { min-width: 32px; min-height: 34px; padding: 4px }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 13px }
+.legend span::before { content: ''; display: inline-block; width: 10px; height: 10px; background: var(--swatch); border-radius: 50%; margin-right: 5px }
+#playing:empty, #focusNote:empty { display: none }
 #effect { grid-auto-flow: row; grid-template-columns: repeat(3,1fr) }
 #effect span { font-size: 13px }
 #effect .choice:last-child { grid-column: 1 / -1 }

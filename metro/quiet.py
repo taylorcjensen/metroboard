@@ -1,8 +1,6 @@
 """Steady station colors with eased, interruptible train movements."""
 
 from .lights import _COLORS, _EASE, _ENTER, _HOLDS, _WARM, _WHITE_BIT
-
-
 from .spotlight import DIM_WARM as _DIM
 
 _DURATION = 1200

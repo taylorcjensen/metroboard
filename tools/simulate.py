@@ -6,8 +6,9 @@ import time
 from pathlib import Path
 
 from metro.core import Board, FEEDS
+from metro.degrees import COLORS
 from metro.fetch import poll, trust, unix
-from metro.gtfs import Decoder
+from metro.arrival import Decoder
 from metro.wave import WAVE
 from tools.local_atlas import DEFAULT, ROOT, load
 
@@ -26,6 +27,7 @@ class Simulator:
         self.board = Board(atlas, inspect=True)
         if origin is not None and not self.board.control.change("origin", origin):
             raise ValueError("invalid startup station")
+        panel["degrees"] = COLORS
         panel["options"] = dict(self.board.control.options,
                                 home=[atlas.parent(i) for i in range(atlas.count)])
         self.assets = {"/api/map": ("application/json", _json(panel)),
@@ -42,7 +44,7 @@ class Simulator:
         if replay:
             for name in FEEDS:
                 stage = self.board.stage()
-                decoder = Decoder(stage.emit)
+                decoder = Decoder(stage)
                 with (replay / (name + ".pb")).open("rb") as f:
                     while True:
                         data = f.read(768)
@@ -53,7 +55,7 @@ class Simulator:
                 self.board.commit(name, stage, stamp, stamp)
             self.frozen = max(b.stamp for b in self.board.feeds.values())
         elif demo:
-            self.frozen = unix()
+            self.frozen = self.demo_epoch = unix()
             self.examples = {}
             services = json.loads((folder / "services.json").read_text())
             for route, stops, _ in sorted(services, key=lambda row: -row[2]):
@@ -78,7 +80,14 @@ class Simulator:
                 stop = parent + ("S" if reverse else "N")
                 stage.emit(route, stop, 1 if (step + i + offset) % 2 else 2,
                            "demo-%s-%s" % (route, offset), "", 0, 2, 0)
+        # Keep demo observations separate from real MTA forecasts and alerts.
+        self.frozen = self.demo_epoch + step * 16
+        stage.eta = [self.frozen + 1 + (j * 19 + step * 7) % 120
+                     for j in range(len(stage.details))]
         self.board.commit("irt", stage, self.frozen, self.frozen)
+        self.board.alerts = bytearray(self.board.atlas.size)
+        self.board.alerts[reference] = 1
+        self.board.alert_stamp = self.frozen
 
     def render(self):
         ms = _tick() - self.start
@@ -99,7 +108,8 @@ class Simulator:
         board, now = self.board, self.frozen or unix()
         if not board.control.values["power"]:
             return dict(values=board.control.values, revision=board.control.revision, mode=self.mode,
-                        trains=[], feeds=[], visible=0, wave_origin=None)
+                        trains=[], feeds=[], visible=0, wave_origin=None,
+                        home_stop=board.control.home_name())
         board.refresh(now)
         trains, feeds = [], []
         for name in FEEDS:
@@ -116,9 +126,17 @@ class Simulator:
                 d = "S" if key & 1 else "N"
                 trains.append(dict(led=board.atlas.led(key >> 1), route=route, direction=d,
                                    stop=board.atlas.parent(key >> 1) + d, moving=moving,
-                                   trip=trip, date=date, timestamp=seen, sequence=sequence))
+                                   trip=trip, date=date, timestamp=seen, sequence=sequence,
+                                   eta=part.eta[i] if hasattr(part, "eta") else 0))
+        alerts = board.current_alerts(now)
         return dict(values=board.control.values, revision=board.control.revision, mode=self.mode,
-                    feeds=feeds, trains=trains, visible=len(trains),
+                    feeds=feeds, trains=trains, visible=len(trains), now=now,
+                    home_stop=board.control.home_name(),
+                    scene_origin=getattr(board.renderer.scene, "origin", None),
+                    destination=getattr(board.renderer.scene, "destination", None),
+                    affected=([i for i, value in enumerate(alerts) if value]
+                              if alerts is not None else None),
+                    alert_error=board.errors.get("alerts"),
                     wave_origin=board.control.wave.origin if board.control.values["effect"] == WAVE else None)
 
     def route(self, method, path, data):

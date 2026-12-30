@@ -132,6 +132,7 @@ class _Link:
     def __init__(self):
         self.reader = self.writer = None
         self.opens = self.gets = 0
+        self.last = FEEDS[-1]
 
     async def close(self):
         writer = self.writer
@@ -153,18 +154,29 @@ async def release_for_strip(board):
         await board.idle_link.close()
 
 
-def _decoder(stage, record):
+def _decoder(stage, record, arrival=False):
+    if arrival:
+        from .arrival import Decoder as Predictions
+        return Predictions(stage, record)
     if _projector is not None and stage.details is None:
         return _projector(stage, record)
     return Decoder(stage.emit, record)
 
 
 async def fetch(board, name, context, host=HOST, buffers=None, link=None):
-    if name not in FEEDS:
-        raise ValueError("unknown feed")
-    if not board.control.values["power"]:
+    alerts = name == "alerts"
+    cfg = board.control.values
+    if not cfg["power"] or (alerts and cfg["disruptions"] != "On"):
         return
-    path = BASE + ("" if name == "irt" else "-" + name)
+    if alerts:
+        from . import disruptions
+        if host != disruptions.HOST:
+            raise ValueError("different alert host")
+        path = disruptions.PATH
+    elif name in FEEDS:
+        path = BASE + ("" if name == "irt" else "-" + name)
+    else:
+        raise ValueError("unknown feed")
     single = link is None
     if single:
         link = _Link()
@@ -178,19 +190,29 @@ async def fetch(board, name, context, host=HOST, buffers=None, link=None):
         reader, writer = link.reader, link.writer
         # Power can change during DNS, TCP or TLS setup. Do not issue a GET
         # in that case. A GET already sent may finish its bounded response.
-        if not board.control.values["power"]:
+        if not cfg["power"] or (alerts and cfg["disruptions"] != "On"):
             return
-        policy = "close" if single or name == FEEDS[-1] else "keep-alive"
+        policy = "close" if single or name == link.last else "keep-alive"
         writer.write(("GET " + path + " HTTP/1.1\r\nHost: " + host +
                       "\r\nAccept-Encoding: identity\r\nConnection: " + policy + "\r\n\r\n").encode())
         link.gets += 1
         await writer.drain()
         sent = _ms()
         board.receiving = True
-        stage = board.stage()
         record, scratch = buffers or (None, None)
-        stamp = await response(reader, _decoder(stage, record), scratch, link)
-        board.commit(name, stage, stamp, unix())
+        if alerts:
+            decoder = disruptions.Decoder(board.atlas, record)
+            stamp = await response(reader, decoder, scratch, link)
+            if not -30 <= unix() - stamp <= 60 or stamp < board.alert_stamp:
+                raise ValueError("stale alerts")
+            board.alert_stamp = stamp
+            board.alerts = decoder.affected
+            board.errors.pop(name, None)
+        else:
+            stage = board.stage()
+            decoder = _decoder(stage, record, cfg["motion"] == "Arrival")
+            stamp = await response(reader, decoder, scratch, link)
+            board.commit(name, stage, stamp, unix())
         # A timeout, cancellation, invalid body or failed commit must discard
         # the stream. Never retry a possibly sent GET inside its interval.
         keep = (policy == "keep-alive" and link.reusable and
@@ -210,10 +232,15 @@ async def poll(board, context, host=HOST, online=None, once=False):
     gc.collect()
     buffers = (bytearray(MAX_RECORD), memoryview(bytearray(2048)))
     interval = {"Fast": 1250, "Standard": 2500, "Slow": 5000}
+    last_alert = None
     while True:
         link = _Link()
         try:
-            for name in FEEDS:
+            # Never start a second connection or a concurrent poller for alerts.
+            # The optional snapshot gets a normal, rate-limited slot.
+            for name in FEEDS + ("alerts",):
+                if name == "alerts" and link.last != name:
+                    break
                 while not board.control.values["power"] or (online and not online()):
                     await link.close()
                     if not board.control.values["power"]:
@@ -222,6 +249,15 @@ async def poll(board, context, host=HOST, online=None, once=False):
                         await board.control.awake.wait()
                     else:
                         await asyncio.sleep(1)
+                # Check near the end, not the start, of a potentially slow
+                # sweep. Tell the final train GET whether to keep TLS open.
+                if (name == FEEDS[-1] and board.control.values["disruptions"] == "On"
+                        and (last_alert is None or not 0 <= _elapsed(last_alert) < 30000)):
+                    link.last = "alerts"
+                if name == "alerts":
+                    if board.control.values["disruptions"] != "On":
+                        break
+                    last_alert = _ms()
                 if board.release_tls:
                     await link.close()
                 if link.writer is None:

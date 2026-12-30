@@ -14,12 +14,15 @@ import struct
 
 _SELECTS = ('color', 'route', 'direction', 'motion', 'effect')
 _ORIGINS = "origins.json"
+_MAP_FIELDS = ("spotlight", "disruptions", "degrees", "journey", "stations", "pairs")
+_LISTS = ("stations", "pairs")
+_NAMES = {"degrees": "Six Degrees rotation", "journey": "Journey rotation",
+          "stations": "Six Degrees stations", "pairs": "Journey pairs"}
 
 
-def _selects(control):
-    if 'origin' in control.values:
-        return _SELECTS + ('origin',)
-    return _SELECTS
+def _fields(control):
+    fields = _SELECTS + (('origin',) if 'origin' in control.values else ())
+    return fields + tuple(k for k in _MAP_FIELDS if k in control.values)
 
 
 def _origin_label(code):
@@ -135,6 +138,11 @@ def _command(control, topics, body):
         value = int(data)
         if not 1 <= value <= 255:
             return
+    elif field in _LISTS:
+        if len(data) > 127 or any(not (48 <= c <= 57 or 65 <= c <= 90 or
+                                      97 <= c <= 122 or c in (32, 44, 62)) for c in data):
+            return
+        value = data.decode()
     elif field == 'origin':
         if data == b'Random':
             value = 'Random'
@@ -172,8 +180,8 @@ async def _receive(reader, control, topics, pong):
 
 
 async def _discover(writer, control, prefix, board, base, availability):
-    for field in ('power',) + _selects(control):
-        component = 'light' if field == 'power' else 'select'
+    for field in ('power',) + _fields(control):
+        component = 'light' if field == 'power' else 'text' if field in _LISTS else 'select'
         item = {
             'name': 'Display' if field == 'power' else field[0].upper() + field[1:],
             'unique_id': board + '_' + field,
@@ -183,12 +191,17 @@ async def _discover(writer, control, prefix, board, base, availability):
             'state_topic': base + 'state/' + field,
             'retain': False,
         }
+        if field in _NAMES:
+            item["name"] = _NAMES[field]
         if field == 'power':
             item['brightness_command_topic'] = base + 'set/brightness'
             item['brightness_state_topic'] = base + 'state/brightness'
             item['brightness_scale'] = 255
         elif field == 'origin':
             item['name'] = 'Startup station'
+        elif field in _LISTS:
+            item['min'] = 3 if field == 'stations' else 7
+            item['max'] = 127
         else:
             item['options'] = control.options[field]
         topic = '%s/%s/%s/%s/config' % (prefix, component, board, field)
@@ -200,7 +213,7 @@ async def _discover(writer, control, prefix, board, base, availability):
 
 async def _sync(writer, control, base, previous):
     revision = control.revision
-    for field in ('power', 'brightness') + _selects(control):
+    for field in ('power', 'brightness') + _fields(control):
         value = control.values[field]
         if previous.get(field) != value:
             if field == 'power':
@@ -217,7 +230,7 @@ async def _sync(writer, control, base, previous):
 async def _subscribe(reader, writer, base, control):
     # One wildcard subscription, QoS 0; exact topic allowlist in _command.
     await _send(writer, 0x82, b'\x00\x01' + _string(base + 'set/+') + b'\x00')
-    fields = ('power', 'brightness') + _selects(control)
+    fields = ('power', 'brightness') + _fields(control)
     commands = {(base + 'set/' + key).encode(): key for key in fields}
     while True:
         header, body = await _read(reader)

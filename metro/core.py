@@ -34,6 +34,11 @@ class Control:
     def __init__(self, atlas):
         self.atlas = atlas
         self.options = OPTIONS
+        if not atlas.network:
+            self.options = OPTIONS.copy()
+            del self.options["degrees"], self.options["journey"]
+            self.options["effect"] = tuple(e for e in OPTIONS["effect"]
+                                           if e not in (WAVE, "Six Degrees", "Journey"))
         self.revision = 0
         self.start = None
         self.awake = asyncio.Event()
@@ -45,8 +50,8 @@ class Control:
         i = max(0, atlas.find("225"))
         self._home = atlas.parent(i)
         self.values = {"power": True, "brightness": 180, "home": atlas.led(i)}
-        for field in OPTIONS:
-            self.values[field] = OPTIONS[field][0]
+        for field in self.options:
+            self.values[field] = self.options[field][0]
         if atlas.network:
             self.values["origin"] = "301" if atlas.find("301") >= 0 else atlas.parent(0)
             self.values["effect"] = WAVE
@@ -120,19 +125,23 @@ class Control:
                 return False
             self._home = value
             value = self.atlas.led(i)
-        elif type(field) is not str or value not in OPTIONS.get(field, ()):
+        elif value not in self.options.get(field, ()):
             return False
         if field == "effect":
-            if value in (WAVE, "Six Degrees", "Journey") and not self.atlas.network:
-                return False
             self.resume = NORMAL
         elif field == "route":
             # An explicit service filter replaces the highlighted view.
             self.values["spotlight"] = "Off"
         effect = self.values["effect"]
-        if (field == "effect" or
-                (effect == "Six Degrees" and field in ("degrees", "stations", "home")) or
-                (effect == "Journey" and field in ("journey", "pairs"))):
+        # Editing a saved list must not interrupt random playback.
+        restart = field == "effect"
+        if effect == "Six Degrees":
+            mode = self.values["degrees"]
+            restart |= (field == "degrees" or (field == "stations" and mode == "List")
+                        or (field == "home" and mode == "Home"))
+        elif effect == "Journey":
+            restart |= field == "journey" or (field == "pairs" and self.values["journey"] == "List")
+        if restart:
             self.restart += 1
             self.start = None
         self.values[field] = value
@@ -172,7 +181,11 @@ class Control:
             elapsed -= self._hold
         duration = self.wave.duration if effect == WAVE else DURATIONS.get(effect)
         if duration and elapsed >= duration:
-            self.change("effect", self.resume if effect == WAVE else NORMAL)
+            # A wake dissolve already drew the destination scene. Do not
+            # choose a second random origin when the wave disappears.
+            self.values["effect"] = self.resume if effect == WAVE else NORMAL
+            self.resume = NORMAL
+            self.revision += 1
             self.start = ms
             return 0
         return elapsed
@@ -268,7 +281,7 @@ class Board:
         self._second = None
         self.heat = self.scene_key = self.alerts = None
         self.alert_stamp = 0
-        self._speed_time = None
+        self._speed_time = self._speed_revision = None
 
     def stage(self):
         return Batch(self.atlas, self.inspect)
@@ -322,8 +335,15 @@ class Board:
         self._second = unix
         self.dirty = False
 
+    def current_alerts(self, now):
+        if self.control.values["disruptions"] == "On" and -30 <= now - self.alert_stamp <= 60:
+            return self.alerts
+        return None
+
     def _scene(self, effect):
         c = self.control
+        if self.heat is not None and self.renderer.scene is self.heat and effect != "Heatmap":
+            self.heat.release()
         self.renderer.scene = None
         cfg = c.values
         if effect == "Six Degrees":
@@ -332,8 +352,9 @@ class Board:
             self.renderer.scene = Degrees(self.atlas, origins, cfg["degrees"] == RANDOM)
         elif effect == "Journey":
             from .journey import Journey
-            pairs = tuple(tuple(s.split(">")) for s in cfg["pairs"].split(","))
-            self.renderer.scene = Journey(self.atlas, pairs, cfg["journey"] == RANDOM)
+            randomize = cfg["journey"] == RANDOM
+            pairs = () if randomize else tuple(tuple(s.split(">")) for s in cfg["pairs"].split(","))
+            self.renderer.scene = Journey(self.atlas, pairs, randomize)
         elif effect == "Heatmap":
             if self.heat is None:
                 from .heatmap import Heatmap
@@ -354,7 +375,7 @@ class Board:
         if not self.scene_key or self.scene_key[0] != effect or self.scene_key[1] != control.restart:
             self._scene(effect)
         r = self.renderer
-        if cfg["motion"] == "Arrival":
+        if effect == NORMAL and cfg["motion"] == "Arrival":
             if r.speeds is None:
                 r.speeds = bytearray(self.atlas.size)
                 self._speed_time = None
@@ -364,6 +385,6 @@ class Board:
                 self._speed_time, self._speed_revision = unix, control.revision
         else:
             r.speeds = None
-        r.alerts = self.alerts if cfg["disruptions"] == "On" and 0 <= unix - self.alert_stamp <= 300 else None
+        r.alerts = self.current_alerts(unix) if effect == NORMAL else None
         return self.renderer.draw(ms & TICK_MASK, control.values, elapsed, floor,
                                   control.wave, control.resume)

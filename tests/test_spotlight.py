@@ -14,7 +14,7 @@ def board_with(rows):
     atlas = SimpleNamespace(
         rows=b''.join(name.encode() + i.to_bytes(2, 'little') for i, name in enumerate(names)),
         find=lambda stop: int(stop[:3]), parent=names.__getitem__, led=int,
-        xy=bytes(PIXELS * 2), paths=[], network=None)
+        xy=bytes(PIXELS * 2), size=PIXELS, paths=[], network=None)
     board = Board(atlas)
     batch = board.stage()
     for led, route, direction, status in rows:
@@ -24,9 +24,7 @@ def board_with(rows):
 
 
 def select(board, focus):
-    # Control registration belongs to the integration layer.
-    board.control.values['spotlight'] = focus
-    board.control.revision += 1
+    board.control.change("spotlight", focus)
 
 
 class Spotlight(TestCase):

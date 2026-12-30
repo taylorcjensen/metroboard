@@ -99,7 +99,7 @@ class FastPath(unittest.TestCase):
             rows=b"".join(name.encode() + led.to_bytes(2, "little")
                           for name, led in zip(parents, leds)),
             find=lambda stop: parents.index(stop[:3]), parent=parents.__getitem__,
-            led=leds.__getitem__, xy=bytes(PIXELS * 2), paths=[], network=None)
+            led=leds.__getitem__, xy=bytes(PIXELS * 2), size=PIXELS, paths=[], network=None)
         with patch.object(lights, "_c3", kernels()):
             b = Board(atlas)
             b.commit("si", b.stage(), 100, 100)

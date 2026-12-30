@@ -37,8 +37,12 @@ def restore(control, config):
         state = _read("nyc.json", {})
         if isinstance(state, dict):
             for key in control.saved():
-                if key in state:
+                if key != "spotlight" and key in state:
                     control.change(key, state[key])
+            # Selecting a route cancels Spotlight. MicroPython dict order
+            # must not decide whether a saved highlight survives a reboot.
+            if "spotlight" in state:
+                control.change("spotlight", state["spotlight"])
     except (ValueError, OSError, TypeError):
         print("NYC: preferences unavailable")
 
@@ -141,9 +145,13 @@ async def frames(board, panel, watchdog, configured):
         previous = start
         now = start & TICK_MASK
         panel.buttons(now, board.control)
-        frame = board.draw(now, unix(), DIM_FLOOR)
+        stamp = unix()
+        frame = board.draw(now, stamp, DIM_FLOOR)
         max_draw = max(max_draw, time.ticks_diff(time.ticks_ms(), start))
-        status = 1 if not configured else 2 if len(board.active) != len(FEEDS) else 0
+        missing = len(board.active) != len(FEEDS)
+        if board.control.values["disruptions"] == "On" and board.current_alerts(stamp) is None:
+            missing = True
+        status = 1 if not configured else 2 if missing else 0
         # Hold the last latched frame during native heap pressure. Never
         # switch to bit-banging. A deferred blackout retries until written.
         if esp and not (panel.dark and not board.control.values["power"]) and not _room_for_rmt(esp):

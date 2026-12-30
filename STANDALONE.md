@@ -2,7 +2,7 @@
 
 The simulator and the ESP32-C3 application share the MTA feed rules, station lookup, train filters, animation clock and RGB renderer. The device does not need the simulator, Home Assistant or the Design Rules application. The simulator does not control a physical board.
 
-**Hardware status:** On a production NYC ESP32-C3 running MicroPython 1.25.0, USB diagnostics confirmed all eight live feeds and changing frames after LED writes. This checks the output buffer, not the light from each LED. The trial used Wi-Fi without MQTT. It did not include the native feed decoder. The build tool does not flash a board. This is a replacement filesystem, not a Peak Hold update.
+**Hardware status:** On a production NYC ESP32-C3 running MicroPython 1.25.0, USB diagnostics confirmed all eight live feeds and changing frames after LED writes. This checks the output buffer, not the light from each LED. The trial used Wi-Fi without MQTT. It did not include the native feed decoder, the added motion modes, Spotlight, service disruptions, Six Degrees, Heatmap or Journey. The build tool does not flash a board. This is a replacement filesystem, not a Peak Hold update.
 
 ## Try the simulator
 
@@ -46,11 +46,33 @@ The board computes the order locally. It uses the static service patterns and ex
 ## Display behavior
 
 - **Service** selects all trains or one exact route. For example, `6` and `6X` are separate options. Direction uses the `N` or `S` platform suffix, not a compass heading.
-- **Pulse** distinguishes stopped and moving trains. A moving train that stops finishes its dip before it holds at the peak. **Solid** removes the motion indication.
-- A shared LED gives each distinct combination of color and motion 2 seconds to hold or pulse, then crossfades for 0.8 seconds at peak brightness. Two indications repeat every 5.6 seconds. Trains with identical indications share a turn. The simulator lists individual trips even when the LED cannot distinguish them.
-- **Line colors** and **Warm white** apply to trains. Effects have their own colors. Power and brightness apply to both.
+- **Spotlight** keeps one service in its line color and shows the other services in dim warm white. Direction still applies. For example, **Spotlight 3** keeps the 3 red. **Only 3** hides all other services. Select **Off** in Spotlight to restore your previous service and color settings. A new service selection cancels Spotlight.
+- **Service disruptions** adds amber lights to the train display. An amber light means that an active service alert names the stop. It does **not** mean that the stop is closed. The offline demo uses a simulated alert at 125 St (`A15`). Replay has no alerts.
+- **Line colors** and **Warm white** apply to trains when Spotlight is off. Effects have their own colors. Power and brightness apply to both.
 - **Home**, **Express** and **Ripple** play once. The selector then returns to `Normal (Trains)`. **Constellation**, **Breathe**, **Rainbow**, **Comets** and **Aurora** repeat until another selection or a restart. A new selection interrupts the current effect.
 - The initial Home origin is example stop `225`, not a detected address. Select a station in the simulator to change the origin. Use `--home` when you build a provisioned device image.
+
+### Motion
+
+| Mode | Train display |
+| --- | --- |
+| **Pulse** | A moving train pulses. When it stops, the current pulse finishes at peak brightness. |
+| **Organic** | Each LED has a repeatable pulse rate. Nearby lights drift out of phase. |
+| **Arrival** | The pulse speeds up during the last 120 seconds before a predicted arrival. Without a current prediction for the same trip, stop sequence and platform, it uses the normal rate. |
+| **Quiet** | Positions fade over 1.2 seconds. Shared colors blend instead of taking turns. A highlighted service takes priority. Amber alert lights stay steady. |
+| **Solid** | Trains do not pulse. Different colors still take turns. |
+
+Except in Quiet, a shared LED gives each distinct indication 2 seconds to hold or pulse, then crossfades for 0.8 seconds at peak brightness. Two indications repeat every 5.6 seconds. Organic and Arrival change the speed of single indications, not the timing of shared turns. The simulator lists individual trips even when the LED cannot distinguish them.
+
+### Map effects
+
+Select **Trains** to leave a map effect. Six Degrees and Journey use the same static service patterns, transfer rules and ferry connection as the [startup wave](#startup-wave). They do not use live service changes or estimate travel time.
+
+- **Six Degrees** starts with a white origin. The colors spread out to show the minimum number of transfers: green for a direct ride, cyan for 1, orange for 2, pink for 3, violet for 4, blue for 5 and red for 6 or more. If stations share a light, it shows the lowest count. **Home** keeps one origin. **List** cycles in order every 15 seconds. A single station holds. **Random** picks from all stations every 15 seconds without an immediate repeat.
+- **Journey** follows a route from start to destination. The head moves in the line color and transfers show in white. **List** repeats the station pairs in order. **Random** chooses a first station and destination. Each subsequent trip starts at the previous destination.
+- **Heatmap** shows estimated train-seconds per LED, **not** a count of arrivals. It accumulates fresh reports for all services and directions, even during other effects. Black means no activity. Blue, violet, magenta, red, orange and pale gold show increasing activity. Gold starts at twice the mean of active LEDs, with a minimum of 60 train-seconds. Each feed uses its own elapsed time between snapshots. The first snapshot and the first after a gap of more than 60 seconds each contribute 15 seconds per eligible train. A reboot or the first fresh snapshot of a new UTC day clears the history.
+
+To edit a list in the simulator, select **Six Degrees** or **Journey**, then **List**. Select the station or the start and destination. Select **Add station** or **Add journey**. Use **↑** and **↓** to change the order. Use **×** to remove an entry. Keep 1 to 16 entries in each list. Simulator lists do not change the physical board.
 
 ## Data source and limits
 
@@ -60,13 +82,17 @@ The application reads [MTA subway GTFS-Realtime v2 feeds](https://api.mta.info/)
 
 The minimum interval between requests is 1.25 seconds for Fast, 2.5 seconds for Standard and 5 seconds for Slow. Successful response time counts toward that interval. After an error the poller waits the full interval. Slower settings can leave some feeds past the freshness limit on the ESP32-C3. These are application settings, not an MTA quota. Do not run multiple live pollers for the same display.
 
-Each complete feed replaces its own snapshot. A failed transfer does not erase another feed or publish a partial snapshot. The decoder rejects headers or entities larger than 4096 bytes and responses larger than 2097152 bytes. The display excludes snapshots more than 60 seconds old. The simulator shows a warning. The physical display uses an amber rear indicator for incomplete coverage.
+Each complete feed replaces its own snapshot. A failed transfer does not erase another feed or publish a partial snapshot. The train decoder rejects headers or entities larger than 4096 bytes. All decoders reject responses larger than 2097152 bytes. The display excludes snapshots more than 60 seconds old. The simulator shows a warning. An amber rear indicator means coverage is incomplete. This includes a missing or expired alert snapshot when service disruptions are on.
+
+With service disruptions on, the poller can add a [subway alerts](https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fsubway-alerts) request at the end of a sweep. It checks the 30-second interval before the last train request. It does not start a second poller. The decoder reads [MTA Mercury](https://www.mta.info/document/90881) alerts in sections. It checks active periods against the feed timestamp. It does not infer station impacts from route-wide notices, free text or lists of alternative stations.
 
 `STOPPED_AT` holds at the reported stop. `INCOMING_AT` and `IN_TRANSIT_TO` pulse at the reported stop. These are vehicle reports, not continuous GPS positions. A fresh feed can contain an older vehicle report. For a train in transit to stop sequence 1, the decoder checks the first stop time in the immediately preceding matching trip update. If the time is missing or still in the future, the display omits that train. This rule can omit a train if the feed changes the order of its records.
 
 The simulator uses the portable decoder. It keeps the trip ID, service date, sequence and vehicle timestamp for inspection. The device keeps packed station, direction, route and motion records instead. It does not retain a trip history.
 
 On the C3, the optional native decoder reads matching pairs of trip updates and vehicle reports directly into these records. It uses the same 4096-byte buffer as the portable decoder. If a pair does not fit or the layout differs, the portable decoder resumes at the first unprocessed field. It handles the rest of that response without another request. The next feed starts with the native decoder again. Both paths enforce the same vehicle limit and publish only complete snapshots.
+
+**Arrival** uses the portable decoder to read matching stop predictions. After you select it, each service gets predictions at its next refresh. The optional native LED renderer still runs. The offline demo uses synthetic predictions. Replay uses predictions from the recording and holds feed time fixed.
 
 This is an unofficial display. Do not rely on it for travel decisions. Review the [MTA data feed terms](https://www.mta.info/developers/terms-and-conditions) and [licensing information](https://www.mta.info/developers) before deployment or distribution. The terms require a non-MTA server to store data for other users. Do not distribute a direct-fetch client to other users on the assumption that personal use is exempt. The standalone design is for evaluation on an owner-controlled device. The MTA has not confirmed that interpretation for this project.
 
@@ -110,7 +136,7 @@ The tool prompts for Wi-Fi credentials and an optional MQTT broker. Leave the br
 
 ## Device controls and recovery
 
-The target is the production NYC panel with a GRB strip on GPIO 0, 464 front LEDs and 13 rear indicators. The active-low buttons, from top to bottom, control color (GPIO 3), brightness (1), motion (4), feed cadence (5) and direction (6). When the display is off, the first press wakes it. A press shows the current settings on the rear indicators. The device saves display preferences after changes stop. It does not save an active effect.
+The target is the production NYC panel with a GRB strip on GPIO 0, 464 front LEDs and 13 rear indicators. The active-low buttons, from top to bottom, control color (GPIO 3), brightness (1), motion (4), feed cadence (5) and direction (6). When the display is off, the first press wakes it. A press shows the current settings on the rear indicators. The motion button cycles through Pulse, Organic, Arrival, Quiet and Solid. The two motion indicators group the first three modes as animated and the last two as steady. Use MQTT for Spotlight, service disruptions, map effects and lists on the physical board. The device saves display preferences and lists after changes stop. It does not save an active effect or Heatmap history.
 
 On a provisioned board, startup reserves and releases two unconnected TLS buffers to leave room for Wi-Fi as the MicroPython heap grows. The device synchronizes its clock before it starts verified HTTPS.
 
@@ -126,7 +152,22 @@ The first number in `NYC: feeds frames max-work-ms max-gap-ms free` is the count
 
 Use a trusted private LAN. The client uses plaintext MQTT 3.1.1, not TLS. Use a separate broker account and a unique device ID. The default ID is `metroboard_nyc`. The broker must permit the device to publish discovery, state and availability and to subscribe to its command topics.
 
-With [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/) enabled, the device advertises one [light](https://www.home-assistant.io/integrations/light.mqtt/) for power and brightness and six [selects](https://www.home-assistant.io/integrations/select.mqtt/) for color, route, direction, motion, effect and startup station. Discovery, state and availability are retained. Send commands without retention at QoS 0.
+With [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/) enabled, the device advertises a [light](https://www.home-assistant.io/integrations/light.mqtt/) for power and brightness, [selects](https://www.home-assistant.io/integrations/select.mqtt/) for display settings and [text fields](https://www.home-assistant.io/integrations/text.mqtt/) for the two lists. Discovery, state and availability are retained. Send commands without retention at QoS 0.
+
+Use the topics below after the prefix `metroboard/metroboard_nyc/set/`. For a list, send its contents first, select `List` for the rotation, then select the effect. For example, send `301>127,127>R27` to `pairs`, `List` to `journey` and `Journey` to `effect`.
+
+| Topic suffix | Payload |
+| --- | --- |
+| `spotlight` | `Off` or an exact service ID, e.g. `3` |
+| `motion` | `Pulse`, `Organic`, `Arrival`, `Quiet` or `Solid` |
+| `disruptions` | `Off` or `On` |
+| `effect` | `Six Degrees`, `Heatmap`, `Journey`, `Normal (Trains)` or another effect label |
+| `degrees` | `Home`, `List` or `Random` |
+| `stations` | Parent stop IDs, e.g. `301,225,A15,631,S09` |
+| `journey` | `List` or `Random` |
+| `pairs` | Start and destination pairs, e.g. `301>127,127>R27,R27>S31,S31>S09` |
+
+Use three-character parent stop IDs, not platform IDs. Each pair must have different start and destination IDs. A list can contain 1 to 16 entries and a maximum of 127 characters. Invalid commands leave the previous list intact.
 
 **Startup station** offers named stops and `Random`. The MQTT topic `metroboard/metroboard_nyc/set/origin` accepts the exact option label, the parent stop ID or `Random`. To replay the wave while the board is on, send `Transfer wave` to `metroboard/metroboard_nyc/set/effect`.
 
