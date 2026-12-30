@@ -7,7 +7,7 @@ PINS = (3, 1, 4, 5, 6)
 INDICATORS = 13
 # The rear labeling order is not necessarily the selector order.
 _KEYS = ("color", "brightness", "motion", "cadence", "direction")
-_MODES = (OPTIONS["color"], (64, 160, 255), ("Solid", "Pulse"),
+_MODES = (OPTIONS["color"], (64, 160, 255), OPTIONS["motion"],
           OPTIONS["cadence"], ("Northbound", "Southbound", "Both"))
 _BASE = (0, 2, 5, 7, 10)
 
@@ -104,8 +104,11 @@ class Panel:
             buf[j] = 0
         if self.preview is not None and (now - self.preview) & TICK_MASK < 5000:
             for i, field in enumerate(_KEYS):
-                index = PIXELS + _BASE[i] + _mode(i, settings[field])
-                self.strip[index] = (8, 5, 2)
+                choice = _mode(i, settings[field])
+                if field == "motion":
+                    # Two physical sockets: steady versus animated.
+                    choice = int(settings[field] not in ("Solid", "Quiet"))
+                self.strip[PIXELS + _BASE[i] + choice] = (8, 5, 2)
         else:
             self.preview = None
             if status:

@@ -84,6 +84,7 @@ class Renderer:
         self.brightness = None
         self.last = 0
         self.in_effect = False
+        self.scene = self.alerts = self.speeds = self.quiet = None
         self.dark = True
         self.style = None
 
@@ -333,6 +334,12 @@ class Renderer:
             self._trains((now_ms - self.last) & _MASK, settings)
             self.last = now_ms
             self.in_effect = False
+            if self.alerts is not None:
+                from .disruptions import overlay
+                overlay(buf, self.alerts, now_ms, settings["motion"] == "Quiet")
+        elif self.scene is not None and effect in ("Six Degrees", "Journey", "Heatmap"):
+            self.in_effect = True
+            self.scene.draw(buf, max(0, effect_ms))
         else:
             self.in_effect = True
             duration = DURATIONS.get(effect)
