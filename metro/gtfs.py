@@ -213,6 +213,7 @@ class Decoder:
         self.reader = _Reader(buf)
         self.timestamp = 0
         self.previous = None
+        self.departures = None
         self.error = None
         self.key = self.shift = self.value = 0
         self.size = self.used = 0
@@ -278,6 +279,8 @@ class Decoder:
         elif key == 18:
             previous = self.previous
             self.previous, vehicle = r.entity(size)
+            if self.departures is not None and self.previous:
+                self.departures.observe(r, size, self.previous[0])
             if vehicle:
                 trip, stop, status, timestamp, sequence = vehicle
                 first = previous[1] if previous and previous[0] == trip else 0

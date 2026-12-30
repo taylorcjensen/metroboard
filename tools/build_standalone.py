@@ -14,7 +14,7 @@ import tempfile
 from tools.local_atlas import DEFAULT, ROOT, load
 
 MODULES = ("__init__", "arrival", "atlas", "broker", "core", "degrees", "disruptions",
-           "fetch", "gtfs", "heatmap", "journey", "lights", "panel", "quiet",
+           "fetch", "gtfs", "heatmap", "journey", "leave", "lights", "panel", "quiet",
            "runtime", "spotlight", "wave")
 NATIVE = ("c3", "c3_gtfs")
 # Amazon Root CA 1. Verify the chain, date and hostname on each TLS connection.

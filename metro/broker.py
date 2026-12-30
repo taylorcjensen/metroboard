@@ -11,13 +11,19 @@ import json
 import os
 import struct
 
+from .core import MAX_WALK
+
 
 _SELECTS = ('color', 'route', 'direction', 'motion', 'effect')
 _ORIGINS = "origins.json"
-_MAP_FIELDS = ("spotlight", "disruptions", "degrees", "journey", "stations", "pairs")
+_MAP_FIELDS = ("spotlight", "disruptions", "degrees", "journey", "stations", "pairs",
+               "leave_by", "leave_station", "leave_route", "leave_direction", "walk_seconds")
 _LISTS = ("stations", "pairs")
 _NAMES = {"degrees": "Six Degrees rotation", "journey": "Journey rotation",
-          "stations": "Six Degrees stations", "pairs": "Journey pairs"}
+          "stations": "Six Degrees stations", "pairs": "Journey pairs",
+          "leave_by": "Leave by", "leave_station": "Leave by station",
+          "leave_route": "Leave by train", "leave_direction": "Leave by direction",
+          "walk_seconds": "Time to platform"}
 
 
 def _fields(control):
@@ -79,13 +85,20 @@ async def _publish(writer, topic, value):
     await _send(writer, 0x31, _string(topic) + value.encode())
 
 
-async def _discover_origins(writer, topic, item):
+async def _discover_origins(writer, topic, item, stations_only=False):
     # Avoid simultaneously materializing hundreds of strings and a full packet
     # in the ESP32 heap. This is still one retained publication on the wire.
     start = _string(topic) + json.dumps(item)[:-1].encode() + b',"options":'
-    size = len(start) + os.stat(_ORIGINS)[6] + 1
-    writer.write(_header(0x31, size) + start)
+    remaining = os.stat(_ORIGINS)[6]
     with open(_ORIGINS, "rb") as f:
+        if stations_only:
+            # Reuse the startup options on flash, without its Random entry.
+            first, random = f.readline(), f.readline()
+            if first.strip() != b'[' or random.strip() != b'"Random",':
+                raise ValueError("station options header")
+            remaining -= len(first) + len(random)
+            start += b'['
+        writer.write(_header(0x31, len(start) + remaining + 1) + start)
         while True:
             chunk = f.read(768)
             if not chunk:
@@ -128,7 +141,7 @@ def _command(control, topics, body):
     data = body[end:]
     if not field or not data:
         return
-    if field == 'power':
+    if field in ('power', 'leave_by'):
         if data not in (b'ON', b'OFF'):
             return
         value = data == b'ON'
@@ -138,13 +151,20 @@ def _command(control, topics, body):
         value = int(data)
         if not 1 <= value <= 255:
             return
+    elif field == 'walk_seconds':
+        # MQTT Number may serialize a whole-second value as a float.
+        if data.endswith(b'.0'):
+            data = data[:-2]
+        if not 1 <= len(data) <= 4 or not data.isdigit():
+            return
+        value = int(data)
     elif field in _LISTS:
         if len(data) > 127 or any(not (48 <= c <= 57 or 65 <= c <= 90 or
                                       97 <= c <= 122 or c in (32, 44, 62)) for c in data):
             return
         value = data.decode()
-    elif field == 'origin':
-        if data == b'Random':
+    elif field in ('origin', 'leave_station'):
+        if field == 'origin' and data == b'Random':
             value = 'Random'
         else:
             if len(data) < 3 or not all(48 <= c <= 57 or 65 <= c <= 90 for c in data[:3]):
@@ -181,7 +201,7 @@ async def _receive(reader, control, topics, pong):
 
 async def _discover(writer, control, prefix, board, base, availability):
     for field in ('power',) + _fields(control):
-        component = 'light' if field == 'power' else 'text' if field in _LISTS else 'select'
+        component = 'text' if field in _LISTS else 'select'
         item = {
             'name': 'Display' if field == 'power' else field[0].upper() + field[1:],
             'unique_id': board + '_' + field,
@@ -194,19 +214,28 @@ async def _discover(writer, control, prefix, board, base, availability):
         if field in _NAMES:
             item["name"] = _NAMES[field]
         if field == 'power':
+            component = 'light'
             item['brightness_command_topic'] = base + 'set/brightness'
             item['brightness_state_topic'] = base + 'state/brightness'
             item['brightness_scale'] = 255
-        elif field == 'origin':
-            item['name'] = 'Startup station'
+        elif field == 'leave_by':
+            component = 'switch'
+            item['payload_on'] = 'ON'
+            item['payload_off'] = 'OFF'
+        elif field == 'walk_seconds':
+            component = 'number'
+            item.update(min=0, max=MAX_WALK, step=1, unit_of_measurement='s', mode='box')
+        elif field in ('origin', 'leave_station'):
+            if field == 'origin':
+                item['name'] = 'Startup station'
         elif field in _LISTS:
             item['min'] = 3 if field == 'stations' else 7
             item['max'] = 127
         else:
             item['options'] = control.options[field]
         topic = '%s/%s/%s/%s/config' % (prefix, component, board, field)
-        if field == 'origin':
-            await _discover_origins(writer, topic, item)
+        if field in ('origin', 'leave_station'):
+            await _discover_origins(writer, topic, item, field == 'leave_station')
         else:
             await _publish(writer, topic, json.dumps(item))
 
@@ -216,9 +245,9 @@ async def _sync(writer, control, base, previous):
     for field in ('power', 'brightness') + _fields(control):
         value = control.values[field]
         if previous.get(field) != value:
-            if field == 'power':
+            if field in ('power', 'leave_by'):
                 payload = 'ON' if value else 'OFF'
-            elif field == 'origin':
+            elif field in ('origin', 'leave_station'):
                 payload = _origin_label(value)
             else:
                 payload = str(value)

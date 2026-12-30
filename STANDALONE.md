@@ -2,7 +2,7 @@
 
 The simulator and the ESP32-C3 application share the MTA feed rules, station lookup, train filters, animation clock and RGB renderer. The device does not need the simulator, Home Assistant or the Design Rules application. The simulator does not control a physical board.
 
-**Hardware status:** On a production NYC ESP32-C3 running MicroPython 1.25.0, USB diagnostics confirmed all eight live feeds and changing frames after LED writes. This checks the output buffer, not the light from each LED. The trial used Wi-Fi without MQTT. It did not include the native feed decoder, the added motion modes, Spotlight, service disruptions, Six Degrees, Heatmap or Journey. The build tool does not flash a board. This is a replacement filesystem, not a Peak Hold update.
+**Hardware status:** On a production NYC ESP32-C3 running MicroPython 1.25.0, USB diagnostics confirmed all eight live feeds and changing frames after LED writes. This checks the output buffer, not the light from each LED. The trial used Wi-Fi without MQTT. It did not include the native feed decoder, the added motion modes, Spotlight, service disruptions, Leave by, Six Degrees, Heatmap or Journey. The build tool does not flash a board. This is a replacement filesystem, not a Peak Hold update.
 
 ## Try the simulator
 
@@ -52,6 +52,21 @@ The board computes the order locally. It uses the static service patterns and ex
 - **Home**, **Express** and **Ripple** play once. The selector then returns to `Normal (Trains)`. **Constellation**, **Breathe**, **Rainbow**, **Comets** and **Aurora** repeat until another selection or a restart. A new selection interrupts the current effect.
 - The initial Home origin is example stop `225`, not a detected address. Select a station in the simulator to change the origin. Use `--home` when you build a provisioned device image.
 
+### Leave by
+
+**Leave by** replaces the Staten Island Railway lights with a countdown in **Trains** only. It is off by default. The rest of the board still shows trains. Effects and the startup wave use the full map.
+
+1. Turn on **Leave by** in the simulator.
+2. Select the boarding station, train and direction. Use the station ID to distinguish stops with the same name. These selections are independent of the main service, direction and Spotlight filters.
+3. Set **Time to platform** in minutes and seconds. Include any extra time you want before the train departs.
+4. If an effect is running, select **Show trains**.
+
+Subtract the time to the platform from the predicted departure to get the time to leave. Count lights north from Tottenville (minute 1) to St. George (minute 21). For example, if you can leave in 3 minutes or 8 minutes, only lights 3 and 8 are on for those trains. The dots move south. A partial minute rounds up. Trains in the same minute share a light. The simulator lists the separate countdowns in minutes and seconds.
+
+The dots use the selected train’s line color, or warm white in **Warm white** mode. During the last 30 seconds, the southernmost light flashes twice per second. In **Quiet**, it stays steady. After the leave time passes, that train’s dot disappears. Turning off **Leave by** restores the Staten Island trains and alerts.
+
+A dark countdown can mean that no train is in range or that predictions are not available. The simulator shows which condition applies. Predictions can change. The second setting controls the time allowance, not the accuracy of MTA predictions.
+
 ### Motion
 
 | Mode | Train display |
@@ -91,6 +106,8 @@ With service disruptions on, the poller can add a [subway alerts](https://api-en
 The simulator uses the portable decoder. It keeps the trip ID, service date, sequence and vehicle timestamp for inspection. The device keeps packed station, direction, route and motion records instead. It does not retain a trip history.
 
 On the C3, the optional native decoder reads matching pairs of trip updates and vehicle reports directly into these records. It uses the same 4096-byte buffer as the portable decoder. If a pair does not fit or the layout differs, the portable decoder resumes at the first unprocessed field. It handles the rest of that response without another request. The next feed starts with the native decoder again. Both paths enforce the same vehicle limit and publish only complete snapshots.
+
+**Leave by** reads [trip updates](https://gtfs.org/documentation/realtime/reference/#message-tripupdate) in the existing feed for the selected service. Only that feed needs the portable decoder for this feature. There are no extra requests. The board requires a matching route and platform, a departure timestamp and a subsequent stop in the update. It ignores canceled trips, skipped stops and expired snapshots. It does not need a vehicle report at the selected station. After a selection change, the lights can stay dark until the next matching feed refresh.
 
 **Arrival** uses the portable decoder to read matching stop predictions. After you select it, each service gets predictions at its next refresh. The optional native LED renderer still runs. The offline demo uses synthetic predictions. Replay uses predictions from the recording and holds feed time fixed.
 
@@ -136,7 +153,7 @@ The tool prompts for Wi-Fi credentials and an optional MQTT broker. Leave the br
 
 ## Device controls and recovery
 
-The target is the production NYC panel with a GRB strip on GPIO 0, 464 front LEDs and 13 rear indicators. The active-low buttons, from top to bottom, control color (GPIO 3), brightness (1), motion (4), feed cadence (5) and direction (6). When the display is off, the first press wakes it. A press shows the current settings on the rear indicators. The motion button cycles through Pulse, Organic, Arrival, Quiet and Solid. The two motion indicators group the first three modes as animated and the last two as steady. Use MQTT for Spotlight, service disruptions, map effects and lists on the physical board. The device saves display preferences and lists after changes stop. It does not save an active effect or Heatmap history.
+The target is the production NYC panel with a GRB strip on GPIO 0, 464 front LEDs and 13 rear indicators. The active-low buttons, from top to bottom, control color (GPIO 3), brightness (1), motion (4), feed cadence (5) and direction (6). When the display is off, the first press wakes it. A press shows the current settings on the rear indicators. The motion button cycles through Pulse, Organic, Arrival, Quiet and Solid. The two motion indicators group the first three modes as animated and the last two as steady. Use MQTT for Spotlight, service disruptions, Leave by, map effects and lists on the physical board. The device saves display preferences and lists after changes stop. It does not save an active effect or Heatmap history.
 
 On a provisioned board, startup reserves and releases two unconnected TLS buffers to leave room for Wi-Fi as the MicroPython heap grows. The device synchronizes its clock before it starts verified HTTPS.
 
@@ -154,6 +171,8 @@ Use a trusted private LAN. The client uses plaintext MQTT 3.1.1, not TLS. Use a 
 
 With [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/) enabled, the device advertises a [light](https://www.home-assistant.io/integrations/light.mqtt/) for power and brightness, [selects](https://www.home-assistant.io/integrations/select.mqtt/) for display settings and [text fields](https://www.home-assistant.io/integrations/text.mqtt/) for the two lists. Discovery, state and availability are retained. Send commands without retention at QoS 0.
 
+The **Leave by** [switch](https://www.home-assistant.io/integrations/switch.mqtt/) is separate from display power. Select the boarding station, train and direction. Set **Time to platform** as a [number](https://www.home-assistant.io/integrations/number.mqtt/) of whole seconds. Then turn on **Leave by**. The board saves these settings.
+
 Use the topics below after the prefix `metroboard/metroboard_nyc/set/`. For a list, send its contents first, select `List` for the rotation, then select the effect. For example, send `301>127,127>R27` to `pairs`, `List` to `journey` and `Journey` to `effect`.
 
 | Topic suffix | Payload |
@@ -161,6 +180,11 @@ Use the topics below after the prefix `metroboard/metroboard_nyc/set/`. For a li
 | `spotlight` | `Off` or an exact service ID, e.g. `3` |
 | `motion` | `Pulse`, `Organic`, `Arrival`, `Quiet` or `Solid` |
 | `disruptions` | `Off` or `On` |
+| `leave_by` | `ON` or `OFF` |
+| `leave_station` | Named station option or exact parent stop ID, e.g. `225` |
+| `leave_route` | Exact service ID, e.g. `3` |
+| `leave_direction` | `Northbound` or `Southbound` |
+| `walk_seconds` | Whole seconds from `0` to `5999` |
 | `effect` | `Six Degrees`, `Heatmap`, `Journey`, `Normal (Trains)` or another effect label |
 | `degrees` | `Home`, `List` or `Random` |
 | `stations` | Parent stop IDs, e.g. `301,225,A15,631,S09` |

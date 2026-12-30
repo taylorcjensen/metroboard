@@ -28,6 +28,20 @@ OPTIONS = {
     "cadence": ("Fast", "Standard", "Slow"),
 }
 TICK_MASK = (1 << 29) - 1
+MAX_WALK = 99 * 60 + 59
+
+
+def _rail(atlas):
+    # Parent IDs in the NYC atlas are sorted south to north on SI. Use the
+    # service table (not every S-prefixed stop) and calibrated LED indices.
+    if not atlas.network:
+        return None
+    from array import array
+    rail = array("H", (atlas.led(i) for i, hue in enumerate(atlas.network.primary)
+                       if hue == lights.PALETTE["SI"]))
+    if len(rail) == 21 and len(set(rail)) == len(rail):
+        return rail
+    return None
 
 
 class Control:
@@ -39,6 +53,12 @@ class Control:
             del self.options["degrees"], self.options["journey"]
             self.options["effect"] = tuple(e for e in OPTIONS["effect"]
                                            if e not in (WAVE, "Six Degrees", "Journey"))
+        self.rail = _rail(atlas)
+        self.watch = None
+        if self.rail:
+            self.options = OPTIONS.copy()
+            self.options["leave_route"] = ROUTES
+            self.options["leave_direction"] = OPTIONS["direction"][1:]
         self.revision = 0
         self.start = None
         self.awake = asyncio.Event()
@@ -52,6 +72,9 @@ class Control:
         self.values = {"power": True, "brightness": 180, "home": atlas.led(i)}
         for field in self.options:
             self.values[field] = self.options[field][0]
+        if self.rail:
+            self.values.update(leave_by=False, leave_station=self._home, leave_route="3",
+                               leave_direction="Southbound", walk_seconds=5 * 60)
         if atlas.network:
             self.values["origin"] = "301" if atlas.find("301") >= 0 else atlas.parent(0)
             self.values["effect"] = WAVE
@@ -89,6 +112,15 @@ class Control:
         if field in ("stations", "pairs"):
             value = self._list(value, field == "pairs")
             if value is None:
+                return False
+        elif field == "leave_by":
+            if not self.rail or type(value) is not bool:
+                return False
+        elif field == "walk_seconds":
+            if not self.rail or type(value) is not int or not 0 <= value <= MAX_WALK:
+                return False
+        elif field == "leave_station":
+            if not self.rail or type(value) is not str or len(value) != 3 or self.atlas.find(value) < 0:
                 return False
         elif field == "power":
             if type(value) is not bool:
@@ -145,6 +177,12 @@ class Control:
             self.restart += 1
             self.start = None
         self.values[field] = value
+        if field in ("leave_by", "leave_station", "leave_route", "leave_direction"):
+            if self.values["leave_by"]:
+                from .leave import target
+                self.watch = target(self.values)
+            else:
+                self.watch = None
         self.revision += 1
         return True
 
@@ -332,6 +370,15 @@ class Board:
                     lights._c3.project(renderer.wanted, self.feeds[name], codes, route, direction)
                 renderer.style = None
             self._selection = self.control.revision
+        watch = self.control.watch
+        if watch is None:
+            self.renderer.countdown = None
+        else:
+            if self.renderer.countdown is None:
+                from .leave import Countdown
+                self.renderer.countdown = Countdown(self.control.rail)
+            part = self.feeds[watch[0]] if watch[0] in active else None
+            self.renderer.countdown.update(self.control, part, unix)
         self._second = unix
         self.dirty = False
 

@@ -154,13 +154,18 @@ async def release_for_strip(board):
         await board.idle_link.close()
 
 
-def _decoder(stage, record, arrival=False):
+def _decoder(stage, record, arrival=False, watch=None):
     if arrival:
         from .arrival import Decoder as Predictions
-        return Predictions(stage, record)
-    if _projector is not None and stage.details is None:
+        decoder = Predictions(stage, record)
+    elif _projector is not None and stage.details is None and watch is None:
         return _projector(stage, record)
-    return Decoder(stage.emit, record)
+    else:
+        decoder = Decoder(stage.emit, record)
+    if watch is not None:
+        from .leave import Departures
+        decoder.departures = stage.departures = Departures(watch)
+    return decoder
 
 
 async def fetch(board, name, context, host=HOST, buffers=None, link=None):
@@ -210,7 +215,9 @@ async def fetch(board, name, context, host=HOST, buffers=None, link=None):
             board.errors.pop(name, None)
         else:
             stage = board.stage()
-            decoder = _decoder(stage, record, cfg["motion"] == "Arrival")
+            watch = board.control.watch
+            decoder = _decoder(stage, record, cfg["motion"] == "Arrival",
+                               watch if watch and name == watch[0] else None)
             stamp = await response(reader, decoder, scratch, link)
             board.commit(name, stage, stamp, unix())
         # A timeout, cancellation, invalid body or failed commit must discard

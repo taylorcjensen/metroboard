@@ -112,6 +112,12 @@ function inspect() {
     return `${t.route} ${direction(t.direction)} · ${t.moving ? 'moving' : 'stopped'}${eta}`;
   });
   if (state?.affected?.includes(p.led)) status.push('Service disruption');
+  const minute = map.rail.indexOf(p.led) + 1;
+  if (minute && state?.values.power && state.values.leave_by && state.values.effect === 'Normal (Trains)') {
+    const hits = (state.leave_in || []).filter(t => Math.max(1, Math.ceil(t / 60)) === minute);
+    status.push(`Leave by · minute ${minute}`);
+    if (hits.length) status.push(`${state.values.leave_route} ${state.values.leave_direction} · leave in ${hits.map(mmss).join(', ')}`);
+  }
   const text = [names(p), `LED ${p.led}`, service, status.join('  /  ') || 'No matching trains'];
   if ($('station').dataset.last === JSON.stringify(text) && $('station').firstElementChild) return;
   $('station').dataset.last = JSON.stringify(text);
@@ -349,7 +355,53 @@ function playlist(v, pair) {
   appendEnabled();
 }
 
+function mmss(seconds) {
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+
+function setupLeave() {
+  if (!map.rail.length) return;
+  $('leavePanel').hidden = false;
+  $('leave_by').onchange = e => control('leave_by', e.target.checked);
+  $('leaveTrains').onclick = () => control('effect', 'Normal (Trains)');
+  for (const id of ['leave_route','leave_direction']) {
+    for (const value of map.options[id]) $(id).add(new Option(value,value));
+  }
+  for (const id of ['leave_station','leave_route','leave_direction']) {
+    $(id).onchange = e => control(id, e.target.value);
+  }
+  const min = $('walkMin'), sec = $('walkSec');
+  min.onchange = sec.onchange = () => {
+    if (min.reportValidity() && sec.reportValidity()) {
+      control('walk_seconds', 60 * min.valueAsNumber + sec.valueAsNumber);
+    }
+  };
+}
+
+function viewLeave(v) {
+  $('leave_by').checked = !!v.leave_by;
+  $('leaveControls').hidden = !v.leave_by;
+  if (!v.leave_by) return;
+  for (const id of ['leave_station','leave_route','leave_direction']) $(id).value = v[id];
+  if (document.activeElement !== $('walkMin')) $('walkMin').value = Math.floor(v.walk_seconds / 60);
+  if (document.activeElement !== $('walkSec')) $('walkSec').value = v.walk_seconds % 60;
+  const routes = map.services[v.leave_station] || [];
+  $('leaveWarning').hidden = routes.includes(v.leave_route);
+  $('leaveWarning').textContent = `The ${v.leave_route} doesn't normally stop here. Usual trains: ${routes.join(', ')}.`;
+  const trains = v.effect === 'Normal (Trains)';
+  $('leaveTrains').hidden = !v.power || trains;
+  const times = state.leave_in;
+  $('leaveStatus').textContent = !v.power ? 'Display off' :
+    !trains ? 'Countdown visible in Trains only.' :
+    !times ? 'Waiting for a fresh platform prediction…' :
+    !times.length ? 'No predicted leave times in the next 21 minutes.' :
+    'Leave in ' + times.map(mmss).join(' · ');
+  const flash = v.motion === 'Quiet' ? 'Quiet keeps the last dot steady.' : 'The last dot flashes for the final 30 seconds.';
+  $('leaveHint').textContent = 'One dot per train moves south. Count minutes up from Tottenville. ' + flash;
+}
+
 function viewSettings(v) {
+  viewLeave(v);
   $('spotlight').value = v.spotlight;
   $('focus3').setAttribute('aria-pressed',String(v.spotlight === '3'));
   $('focusNote').textContent = v.spotlight !== 'Off' ?
@@ -383,8 +435,9 @@ function setupControls() {
   for (const {s} of stations) {
     const label = `${s.name} · ${s.routes} · ${s.id}`;
     labels.set(s.id, label);
-    for (const id of ['origin','from','to']) $(id).add(new Option(label, s.id));
+    for (const id of ['origin','from','to','leave_station']) $(id).add(new Option(label, s.id));
   }
+  setupLeave();
   $('from').value = '301';
   $('to').value = '127';
   $('from').onchange = $('to').onchange = appendEnabled;
