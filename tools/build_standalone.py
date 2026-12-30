@@ -14,6 +14,7 @@ import tempfile
 from tools.local_atlas import DEFAULT, ROOT, load
 
 MODULES = ("__init__", "atlas", "broker", "core", "fetch", "gtfs", "lights", "panel", "runtime", "wave")
+NATIVE = ("c3", "c3_gtfs")
 # Amazon Root CA 1. Verify the chain, date and hostname on each TLS connection.
 CA = "8ecde6884f3d87b1125ba31ac3fcb13d7016de7f57cc904fe1cb97c6ae98196e"
 GEOMETRY = dict(block_size=4096, block_count=512, read_size=32, prog_size=32,
@@ -34,10 +35,10 @@ def compile_files(cross):
     files = {"main.py": (ROOT / "device/standalone.py").read_bytes(),
              "boot.py": b"# NYC display. Boot logic is in main.py.\n"}
     with tempfile.TemporaryDirectory() as tmp:
-        for module in MODULES + ("c3",):
+        for module in MODULES + NATIVE:
             source = "metro/" + module + ".py"
             dest = Path(tmp) / (module + ".mpy")
-            target = ["-march=rv32imc"] if module == "c3" else []
+            target = ["-march=rv32imc"] if module in NATIVE else []
             subprocess.run([cross, *target, "-msmall-int-bits=31", "-s", source,
                             "-o", dest, ROOT / source], check=True)
             module_data = dest.read_bytes()

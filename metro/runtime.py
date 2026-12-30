@@ -191,6 +191,11 @@ async def frames(board, panel, watchdog, configured):
                     if buf[j] or buf[j + 1] or buf[j + 2]:
                         lit += 1
                 print("NYC: front-age", lit, unix() - oldest)
+                projected = total = 0
+                for name in board.active:
+                    projected += board.feeds[name].projected
+                    total += board.feeds[name].count
+                print("NYC: projected", projected, total)
                 print("NYC: first-rgb", buf[1], buf[0], buf[2])
             if board.errors:
                 print("NYC: feed errors", board.errors)
@@ -223,6 +228,17 @@ async def run():
     config = _read("local.json", {})
     board.live = bool(config)
     restore(board.control, config)
+    if config and sys.platform == "esp32":
+        # Load separately from the LED kernels: a device without space for
+        # the optional parser still renders natively and uses Decoder.
+        gc.collect()
+        try:
+            from . import fetch
+            from .c3_gtfs import Projector
+            fetch._projector = Projector
+            print("NYC: decoder 1")
+        except (ImportError, ValueError, MemoryError):
+            print("NYC: decoder 0")
     if not config:
         # The credential-free test image never joins Wi-Fi or fakes live trains.
         board.control.resume = "Comets"

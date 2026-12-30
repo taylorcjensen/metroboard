@@ -1,8 +1,8 @@
 # Standalone NYC
 
-The simulator and the ESP32-C3 application use the same MTA decoder, station lookup, train filters, animation clock and RGB renderer. The device does not need the simulator, Home Assistant or the Design Rules application. The simulator does not control a physical board.
+The simulator and the ESP32-C3 application share the MTA feed rules, station lookup, train filters, animation clock and RGB renderer. The device does not need the simulator, Home Assistant or the Design Rules application. The simulator does not control a physical board.
 
-**Hardware status:** On a production NYC ESP32-C3 running MicroPython 1.25.0, USB diagnostics confirmed all eight live feeds and changing frames after LED writes. This checks the output buffer, not the light from each LED. The trial used Wi-Fi without MQTT. The build tool does not flash a board. This is a replacement filesystem, not a Peak Hold update.
+**Hardware status:** On a production NYC ESP32-C3 running MicroPython 1.25.0, USB diagnostics confirmed all eight live feeds and changing frames after LED writes. This checks the output buffer, not the light from each LED. The trial used Wi-Fi without MQTT. It did not include the native feed decoder. The build tool does not flash a board. This is a replacement filesystem, not a Peak Hold update.
 
 ## Try the simulator
 
@@ -64,7 +64,9 @@ Each complete feed replaces its own snapshot. A failed transfer does not erase a
 
 `STOPPED_AT` holds at the reported stop. `INCOMING_AT` and `IN_TRANSIT_TO` pulse at the reported stop. These are vehicle reports, not continuous GPS positions. A fresh feed can contain an older vehicle report. For a train in transit to stop sequence 1, the decoder checks the first stop time in the immediately preceding matching trip update. If the time is missing or still in the future, the display omits that train. This rule can omit a train if the feed changes the order of its records.
 
-The simulator keeps the trip ID, service date, sequence and vehicle timestamp for inspection. The device keeps packed station, direction, route and motion records instead. It does not retain a trip history.
+The simulator uses the portable decoder. It keeps the trip ID, service date, sequence and vehicle timestamp for inspection. The device keeps packed station, direction, route and motion records instead. It does not retain a trip history.
+
+On the C3, the optional native decoder reads matching pairs of trip updates and vehicle reports directly into these records. It uses the same 4096-byte buffer as the portable decoder. If a pair does not fit or the layout differs, the portable decoder resumes at the first unprocessed field. It handles the rest of that response without another request. The next feed starts with the native decoder again. Both paths enforce the same vehicle limit and publish only complete snapshots.
 
 This is an unofficial display. Do not rely on it for travel decisions. Review the [MTA data feed terms](https://www.mta.info/developers/terms-and-conditions) and [licensing information](https://www.mta.info/developers) before deployment or distribution. The terms require a non-MTA server to store data for other users. Do not distribute a direct-fetch client to other users on the assumption that personal use is exempt. The standalone design is for evaluation on an owner-controlled device. The MTA has not confirmed that interpretation for this project.
 
@@ -86,7 +88,7 @@ For replay, put `irt.pb`, `ace.pb`, `bdfm.pb`, `g.pb`, `jz.pb`, `nqrw.pb`, `l.pb
 
 ## Build an application filesystem
 
-Use [MicroPython v1.25.0](https://github.com/micropython/micropython/tree/v1.25.0/mpy-cross) `mpy-cross` and `littlefs-python==0.19.2`. Python's default certificate store must contain Amazon Root CA 1. The builder checks the root fingerprint and compiles 31-bit MicroPython modules. Only `metro/c3.py` targets RV32IMC. Its native loops map train reports to LEDs and handle pulses, shared colors, fades, brightness and GRB output. The driver compares the final channel values after applying the power limits. When these values and the rear indicators stay the same, it refreshes the strip once per second instead of sending every frame. The simulator uses the portable rendering path. The builder mounts a second copy of the filesystem and reads back each file.
+Use [MicroPython v1.25.0](https://github.com/micropython/micropython/tree/v1.25.0/mpy-cross) `mpy-cross` and `littlefs-python==0.19.2`. Python's default certificate store must contain Amazon Root CA 1. The builder checks the root fingerprint and compiles 31-bit MicroPython modules. `metro/c3.py` and `metro/c3_gtfs.py` target RV32IMC. The first module maps train reports to LEDs and handles pulses, shared colors, fades, brightness and GRB output. The second module decodes the common NYC feed layout. The driver compares the final channel values after applying the power limits. When these values and the rear indicators stay the same, it refreshes the strip once per second instead of sending every frame. The simulator uses the portable rendering path. The builder mounts a second copy of the filesystem and reads back each file.
 
 For an offline check, run:
 
@@ -114,7 +116,9 @@ On a provisioned board, startup reserves and releases two unconnected TLS buffer
 
 The C3 uses hardware timing on RMT channel 0. Software timing can [stretch the first pulse](https://github.com/micropython/micropython/issues/10554#issuecomment-2332296283) and light the green channel of LED 0 (Pelham Bay Park) even when the buffer says black. When native memory is low, the device holds the previous frame and retries instead of switching to software timing. `NYC: deferred` counts frames deferred for memory pressure. `NYC: held` counts intentional repeats skipped while the LEDs already show the requested values. `NYC: first-rgb` reports the requested color, not a measurement of the LED. DNS and clock synchronization can briefly block MicroPython. The hardware output limits channel values and total front-panel PWM. These limits are not electrical measurements. Verify brightness, current, frame gaps and available memory on the actual panel before unattended use.
 
-On USB, `NYC: accelerated 1` confirms the C3 module loaded. The first number in `NYC: feeds frames max-work-ms max-gap-ms free` is the count of fresh feeds. `NYC: timing-ms` reports the maximum time to prepare a frame, the maximum time to send it to the strip and the longest interval between completed writes, in milliseconds. The interval includes deferrals for memory pressure. The timer resets after a power-off or an intentional hold. `NYC: https` gives the number of TLS connections opened and GET requests issued in the last completed sweep. For example, `1 8` means all eight requests used one connection. `NYC: front-age` reports the number of nonblack front LEDs in the strip buffer and the age of the oldest active feed in seconds. A failed refresh leaves the last good snapshot in place until it expires. The error clears after the next successful refresh of that feed.
+On USB, `NYC: accelerated 1` confirms that the native LED module loaded. On a provisioned board, `NYC: decoder 1` confirms that the native feed decoder loaded. `NYC: decoder 0` means the board will use the portable decoder. `NYC: projected` reports the number of vehicle reports decoded by the native path, then the total number of vehicle reports in the current feeds. These counts include trains that have not departed.
+
+The first number in `NYC: feeds frames max-work-ms max-gap-ms free` is the count of fresh feeds. `NYC: timing-ms` reports the maximum time to prepare a frame, the maximum time to send it to the strip and the longest interval between completed writes, in milliseconds. The interval includes deferrals for memory pressure. The timer resets after a power-off or an intentional hold. `NYC: https` gives the number of TLS connections opened and GET requests issued in the last completed sweep. For example, `1 8` means all eight requests used one connection. `NYC: front-age` reports the number of nonblack front LEDs in the strip buffer and the age of the oldest active feed in seconds. A failed refresh leaves the last good snapshot in place until it expires. The error clears after the next successful refresh of that feed.
 
 **Only on the standalone image**, all five buttons held at startup, a watchdog reset or a `nyc.failed` marker selects recovery. Recovery skips the application and attempts to light a red rear indicator. It clears the marker for the next boot. If a normal power cycle does not resolve the fault, use independent USB recovery with the verified backup. Do not apply this button procedure to vendor firmware.
 
@@ -142,6 +146,8 @@ Run the synthetic tests with `python3 -m unittest discover -s tests -v`. To comp
 ```sh
 GTFS_CAPTURES=artifacts/standalone/probe uv run --no-project --python 3.13 --with gtfs-realtime-bindings==3.0.0 python -m unittest discover -s tests -v
 ```
+
+If you also set `NYC_ATLAS=artifacts/standalone/atlas`, the tests compare the packed records from both decoders with different read sizes. The Python tests check buffer indexes. They do not measure ESP32-C3 performance.
 
 To check every origin, run `NYC_ATLAS=artifacts/standalone/atlas python3 -m unittest discover -s tests -p test_wave.py -v`. This compares the compact routing algorithm with an independent shortest-path calculation on the uncompressed trip patterns. It also checks that every station starts on the correct light, fills the entire board and returns to trains.
 

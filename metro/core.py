@@ -6,6 +6,7 @@ from . import lights
 from .lights import Renderer, DURATIONS
 from .wave import Wave, WAVE, RANDOM
 
+MAX_VEHICLES = 2048
 FEEDS = ("irt", "ace", "bdfm", "g", "jz", "nqrw", "l", "si")
 ROUTES = ("1", "2", "3", "4", "5", "6", "6X", "7", "7X", "A", "B", "C", "D",
           "E", "F", "FX", "G", "H", "J", "L", "M", "N", "Q", "R", "W", "Z",
@@ -148,12 +149,13 @@ class Batch:
         self.entries = bytearray()
         self.details = [] if inspect else None
         self.pending = []
+        self.projected = 0
         self.unknown = self.future = self.count = 0
         self.stamp = 0
 
     def emit(self, route, stop, status, trip, date, timestamp, sequence, first):
         self.count += 1
-        if self.count > 2048:
+        if self.count > MAX_VEHICLES:
             raise ValueError("vehicle limit")
         index = self.atlas.find(stop)
         if (index < 0 or len(stop) != 4 or route not in ROUTES

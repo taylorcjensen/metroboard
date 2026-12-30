@@ -7,6 +7,9 @@ import time
 from .core import FEEDS
 from .gtfs import Decoder, MAX_RECORD
 
+# Optional C3 accelerator. Hosts and simulator inspection use the full decoder.
+_projector = None
+
 HOST = "api-endpoint.mta.info"
 BASE = "/Dataservice/mtagtfsfeeds/nyct-v2%2Fgtfs"
 _LIMIT = 2097152
@@ -150,6 +153,12 @@ async def release_for_strip(board):
         await board.idle_link.close()
 
 
+def _decoder(stage, record):
+    if _projector is not None and stage.details is None:
+        return _projector(stage, record)
+    return Decoder(stage.emit, record)
+
+
 async def fetch(board, name, context, host=HOST, buffers=None, link=None):
     if name not in FEEDS:
         raise ValueError("unknown feed")
@@ -180,7 +189,7 @@ async def fetch(board, name, context, host=HOST, buffers=None, link=None):
         board.receiving = True
         stage = board.stage()
         record, scratch = buffers or (None, None)
-        stamp = await response(reader, Decoder(stage.emit, record), scratch, link)
+        stamp = await response(reader, _decoder(stage, record), scratch, link)
         board.commit(name, stage, stamp, unix())
         # A timeout, cancellation, invalid body or failed commit must discard
         # the stream. Never retry a possibly sent GET inside its interval.
