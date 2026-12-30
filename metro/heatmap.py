@@ -15,8 +15,7 @@ class Heatmap:
         self.seconds = array('I', bytearray(4 * atlas.size))
         self.day = -1
         self.last = {}  # one watermark per committed feed, never per trip
-        self.target = bytearray(3 * atlas.size)
-        self.rgb = bytearray(3 * atlas.size)
+        self.target = self.rgb = None
         self.dirty = self.fading = False
         self.tick = None
 
@@ -73,6 +72,9 @@ class Heatmap:
         self.fading = True
 
     def draw(self, frame, elapsed_ms):
+        if self.rgb is None:
+            self.target = bytearray(len(frame))
+            self.rgb = bytearray(len(frame))
         if self.dirty:
             self._recolor()
         rgb = self.rgb

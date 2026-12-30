@@ -134,6 +134,15 @@ class Renderer:
         self.style = (white, solid)
 
     def _trains(self, dt, settings):
+        if settings["motion"] == "Quiet":
+            if self.quiet is None:
+                from .quiet import Quiet
+                self.quiet = Quiet(self)
+            self.quiet.draw(self, settings, dt)
+            return
+        if self.quiet is not None:
+            self.quiet.exit(self)
+            self.quiet = None
         white = settings['color'] == 'Warm white' and not spotlight.selected(settings)
         solid = settings['motion'] == 'Solid'
         changed = self.style is None or white != self.style[0] or solid != self.style[1]

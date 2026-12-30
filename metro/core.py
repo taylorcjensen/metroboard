@@ -18,9 +18,13 @@ OPTIONS = {
     "color": ("Line colors", "Warm white"),
     "direction": ("Both", "Northbound", "Southbound"),
     "route": (ALL,) + ROUTES,
-    "motion": ("Pulse", "Solid"),
+    "motion": ("Pulse", "Organic", "Arrival", "Quiet", "Solid"),
+    "spotlight": ("Off",) + ROUTES,
+    "disruptions": ("Off", "On"),
+    "degrees": ("Home", "List", "Random"),
+    "journey": ("Random", "List"),
     "effect": (NORMAL, "Home", "Express", "Ripple", "Constellation", "Breathe",
-               "Rainbow", "Comets", "Aurora", WAVE),
+               "Rainbow", "Comets", "Aurora", "Six Degrees", "Heatmap", "Journey", WAVE),
     "cadence": ("Fast", "Standard", "Slow"),
 }
 TICK_MASK = (1 << 29) - 1
@@ -35,6 +39,7 @@ class Control:
         self.awake = asyncio.Event()
         self.awake.set()
         self.wave = None
+        self.restart = 0
         self.resume = NORMAL
         # Demonstration origin on the 3, not an inferred home address.
         i = max(0, atlas.find("225"))
@@ -45,12 +50,42 @@ class Control:
         if atlas.network:
             self.values["origin"] = "301" if atlas.find("301") >= 0 else atlas.parent(0)
             self.values["effect"] = WAVE
+            a, b = atlas.parent(0), atlas.parent(atlas.count - 1)
+            self.values["stations"] = self._list("301,225,A15,631,S09", False) or a
+            self.values["pairs"] = self._list("301>127,127>R27,R27>S31,S31>S09", True) or a + ">" + b
 
     def home_name(self):
         return self._home
 
+    def _list(self, text, pairs):
+        # Bounded, canonical strings for flash, MQTT Text and the web UI.
+        if not self.atlas.network or type(text) is not str or not 1 <= len(text) <= 127:
+            return None
+        items = text.upper().split(",")
+        if len(items) > 16:
+            return None
+        for i, item in enumerate(items):
+            codes = item.split(">")
+            if len(codes) != (2 if pairs else 1):
+                return None
+            for j, code in enumerate(codes):
+                code = code.strip()
+                if len(code) != 3 or self.atlas.find(code) < 0:
+                    return None
+                codes[j] = code
+            if pairs and codes[0] == codes[1]:
+                return None
+            items[i] = ">".join(codes)
+        return ",".join(items)
+
     def change(self, field, value):
-        if field == "power":
+        if type(field) is not str:
+            return False
+        if field in ("stations", "pairs"):
+            value = self._list(value, field == "pairs")
+            if value is None:
+                return False
+        elif field == "power":
             if type(value) is not bool:
                 return False
             if self.values["power"] != value:
@@ -88,9 +123,17 @@ class Control:
         elif type(field) is not str or value not in OPTIONS.get(field, ()):
             return False
         if field == "effect":
-            if value == WAVE and not self.atlas.network:
+            if value in (WAVE, "Six Degrees", "Journey") and not self.atlas.network:
                 return False
             self.resume = NORMAL
+        elif field == "route":
+            # An explicit service filter replaces the highlighted view.
+            self.values["spotlight"] = "Off"
+        effect = self.values["effect"]
+        if (field == "effect" or
+                (effect == "Six Degrees" and field in ("degrees", "stations", "home")) or
+                (effect == "Journey" and field in ("journey", "pairs"))):
+            self.restart += 1
             self.start = None
         self.values[field] = value
         self.revision += 1
@@ -223,6 +266,9 @@ class Board:
         self.active = ()
         self._selection = None
         self._second = None
+        self.heat = self.scene_key = self.alerts = None
+        self.alert_stamp = 0
+        self._speed_time = None
 
     def stage(self):
         return Batch(self.atlas, self.inspect)
@@ -234,6 +280,11 @@ class Board:
         if (old and old.stamp > stamp) or stamp > unix + 30:
             raise ValueError("out of order")
         batch.seal(stamp)
+        if self.heat is None:
+            from .heatmap import Heatmap
+            self.heat = Heatmap(self.atlas)
+        self.heat.observe(name, batch, unix)
+        self._speed_time = None
         self.feeds[name] = batch
         self.errors.pop(name, None)
         self.dirty = True
@@ -271,11 +322,48 @@ class Board:
         self._second = unix
         self.dirty = False
 
+    def _scene(self, effect):
+        c = self.control
+        self.renderer.scene = None
+        cfg = c.values
+        if effect == "Six Degrees":
+            from .degrees import Degrees
+            origins = (c.home_name(),) if cfg["degrees"] == "Home" else tuple(cfg["stations"].split(","))
+            self.renderer.scene = Degrees(self.atlas, origins, cfg["degrees"] == RANDOM)
+        elif effect == "Journey":
+            from .journey import Journey
+            pairs = tuple(tuple(s.split(">")) for s in cfg["pairs"].split(","))
+            self.renderer.scene = Journey(self.atlas, pairs, cfg["journey"] == RANDOM)
+        elif effect == "Heatmap":
+            if self.heat is None:
+                from .heatmap import Heatmap
+                self.heat = Heatmap(self.atlas)
+            self.renderer.scene = self.heat
+        self.scene_key = (effect, c.restart)
+
     def draw(self, ms, unix, floor=0):
         control = self.control
         if not control.values["power"]:
             return self.renderer.blank()
         self.refresh(unix)
         elapsed = control.advance(ms, self.live and not self.active)
+        cfg = control.values
+        effect = cfg["effect"]
+        if effect == WAVE and elapsed >= control.wave.full:
+            effect = control.resume
+        if not self.scene_key or self.scene_key[0] != effect or self.scene_key[1] != control.restart:
+            self._scene(effect)
+        r = self.renderer
+        if cfg["motion"] == "Arrival":
+            if r.speeds is None:
+                r.speeds = bytearray(self.atlas.size)
+                self._speed_time = None
+            if self._speed_time != unix or self._speed_revision != control.revision:
+                from .arrival import speeds
+                speeds(self, unix, r.speeds)
+                self._speed_time, self._speed_revision = unix, control.revision
+        else:
+            r.speeds = None
+        r.alerts = self.alerts if cfg["disruptions"] == "On" and 0 <= unix - self.alert_stamp <= 300 else None
         return self.renderer.draw(ms & TICK_MASK, control.values, elapsed, floor,
                                   control.wave, control.resume)

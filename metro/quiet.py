@@ -3,8 +3,9 @@
 from .lights import _COLORS, _EASE, _ENTER, _HOLDS, _WARM, _WHITE_BIT
 
 
+from .spotlight import DIM_WARM as _DIM
+
 _DURATION = 1200
-_DIM = (104, 64, 32)
 _BLACK = (0, 0, 0)
 
 
