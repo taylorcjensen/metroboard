@@ -80,13 +80,15 @@ class Renderer:
         self.phase = array('H', bytearray(2 * n))
         self.fade = array('H', bytearray(2 * n))
         self.dipping = bytearray(n)
+        self.fraction = bytearray(n)  # single-turn phase remainder in 1/128 ms
+        self.speeds = None  # optional Arrival bytearray, one rate per LED
         self.radius = array('H', bytearray(2 * n))
         self.center = None
         self.dimmer = bytearray(256)
         self.brightness = None
         self.last = 0
         self.in_effect = False
-        self.scene = self.alerts = self.speeds = self.quiet = None
+        self.scene = self.alerts = self.quiet = None
         self.dark = True
         self.style = None
 
@@ -144,13 +146,18 @@ class Renderer:
             self.quiet.exit(self)
             self.quiet = None
         white = settings['color'] == 'Warm white' and not spotlight.selected(settings)
-        solid = settings['motion'] == 'Solid'
+        motion = settings['motion']
+        solid = motion == 'Solid'
+        rate_mode = 1 if motion == 'Organic' else 0
+        if motion == 'Arrival' and isinstance(self.speeds, bytearray) and len(self.speeds) == len(self.phase):
+            rate_mode = 2
         changed = self.style is None or white != self.style[0] or solid != self.style[1]
         if self.masks is not None:
             if changed:
                 _c3.index(self, _HOLDS, _WHITE_BIT if white else 0, int(solid), _ENTER)
                 self.style = (white, solid)
-            _c3.trains(self, _RGB, _WAVE, _EASE, _TIMING, dt, int(self.in_effect))
+            flags = (rate_mode << 1) | int(self.in_effect)
+            _c3.trains(self, _RGB, _WAVE, _EASE, _TIMING, dt, flags)
             self.frame[:] = self.train
             return
         if changed:
@@ -166,6 +173,7 @@ class Renderer:
             # elapsed time to an update first observed on this frame.
             elapsed = dt
             if fade == _ENTER:
+                self.fraction[i] = 0
                 fade, elapsed = (0 if self.in_effect else _FADE), 0
             step = max(0, elapsed - fade)
             phase = self.phase[i]
@@ -175,8 +183,16 @@ class Renderer:
                 turn = turns[0]
                 if turn & 1:
                     if phase or self.dipping[i]:
+                        if rate_mode:
+                            # Scatter adjacent LEDs across stable, mostly slow rates.
+                            # Reduce long gaps before multiplying (32-bit Viper).
+                            rate = self.speeds[i] if rate_mode == 2 else 72 + ((i * 40503 >> 10) & 63)
+                            scaled = (step % (_PERIOD * 128)) * rate + self.fraction[i]
+                            self.fraction[i] = scaled & 127
+                            step = scaled >> 7
                         phase = (phase + step) % _PERIOD
                 elif phase <= 200 or phase + step >= _PERIOD:
+                    self.fraction[i] = 0
                     phase = 0
                 else:
                     phase += step

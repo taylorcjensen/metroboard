@@ -133,7 +133,7 @@ def index(r, holds: int, white: int, solid: int, enter: int):
 
 
 @micropython.viper
-def trains(r, colors, curve, ease, timing, dt: int, resume: int):
+def trains(r, colors, curve, ease, timing, dt: int, flags: int):
     # Same timeline as Renderer._trains. Only the current and following
     # turns need a palette lookup. No allocations inside the pixel loop.
     buf = ptr8(r.train)
@@ -142,6 +142,11 @@ def trains(r, colors, curve, ease, timing, dt: int, resume: int):
     phases = ptr16(r.phase)
     fades = ptr16(r.fade)
     dipping = ptr8(r.dipping)
+    resume = flags & 1
+    rate_mode = flags >> 1
+    fraction = ptr8(r.fraction)
+    if rate_mode == 2:
+        rates = ptr8(r.speeds)
     palette = ptr8(colors)
     wave = ptr8(curve)
     smooth = ptr8(ease)
@@ -161,6 +166,7 @@ def trains(r, colors, curve, ease, timing, dt: int, resume: int):
                 continue
         elapsed = dt
         if fade > fade_ms:
+            fraction[i] = 0
             elapsed = 0
             fade = fade_ms
             if resume:
@@ -211,8 +217,17 @@ def trains(r, colors, curve, ease, timing, dt: int, resume: int):
                 moving = turn & 1
                 if moving:
                     if phase or dipping[i]:
+                        if rate_mode:
+                            if rate_mode == 2:
+                                rate = rates[i]
+                            else:
+                                rate = 72 + ((i * 40503 >> 10) & 63)
+                            scaled = (step % (period * 128)) * rate + fraction[i]
+                            fraction[i] = scaled & 127
+                            step = scaled >> 7
                         phase = (phase + step) % period
                 elif phase <= 200 or phase + step >= period:
+                    fraction[i] = 0
                     phase = 0
                 else:
                     phase += step
