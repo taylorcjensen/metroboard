@@ -1,0 +1,94 @@
+import unittest
+
+from metro import arrival, gtfs
+from metro.core import Board
+from test_gtfs import HEADER, TRIP, message, number, vehicle
+from test_standalone import atlas
+
+NOW = 1700000000
+
+
+def prediction(seq=3, stop=b'111N', due=40, extra=b''):
+    event = b'' if due is None else message(2, number(2, NOW + due))
+    return message(2, message(4, stop) + event + number(1, seq)
+                   + message(3, number(2, NOW + 55)) + extra)
+
+
+def update(stops, trip=TRIP):
+    return message(2, message(3, stops + message(1, trip)))
+
+
+def train(seq=3, stop=b'111N', status=2):
+    return vehicle(number(3, seq) + number(4, status) + number(5, NOW - 10),
+                   stop=message(7, stop))
+
+
+class ArrivalTests(unittest.TestCase):
+    def setUp(self):
+        self.board = Board(atlas(), inspect=True)
+        self.out = bytearray(self.board.atlas.size)
+
+    def publish(self, data):
+        batch = self.board.stage()
+        decoder = arrival.Decoder(batch, bytearray(gtfs.MAX_RECORD))
+        data = HEADER + data
+        for i in range(0, len(data), 7):
+            decoder.feed(data[i:i + 7])
+        self.board.commit('irt', batch, decoder.finish(), NOW)
+        return batch
+
+    def speed(self, elapsed=0):
+        self.board.refresh(NOW + elapsed)
+        arrival.speeds(self.board, NOW + elapsed, self.out)
+        return self.out[0]
+
+    def test_history_partial_and_inspection(self):
+        history = prediction(1, due=-90) + prediction(2, due=-30)
+        batch = self.publish(update(history + prediction()) + train()
+                             + train(stop=b'999S') + update(prediction(due=20)) + train())
+        self.assertEqual(list(batch.eta), [NOW + 40, NOW + 20])
+        self.assertEqual(batch.details, [('T', '20231114', NOW - 10, 3)] * 2)
+        self.assertEqual(batch.unknown, 1)
+        self.assertLess(self.speed(), self.speed(10))
+        self.assertEqual(self.speed(20), 255)
+        self.assertEqual(self.speed(41), 128)
+
+    def test_no_guessing(self):
+        good = update(prediction())
+        cases = [train(), good + train(0), good + train(4), good + train(stop=b'111S'),
+                 good + message(2, b'') + train(), update(prediction(due=None)) + train(),
+                 update(prediction(extra=number(5, 1))) + train()]
+        for desc in (TRIP.replace(b'T', b'Z'), TRIP.replace(b'6X', b'FX'),
+                     TRIP.replace(b'14', b'15')):
+            cases.append(update(prediction(), desc) + train())
+        batch = self.publish(b''.join(cases))
+        self.assertEqual(list(batch.eta), [0] * len(cases))
+        self.assertEqual(self.speed(), 128)
+
+    def test_filters_seal_expiry_and_plain_batch(self):
+        batch = self.publish(update(prediction(1, due=0)) + train(1)
+                             + update(prediction(due=0)) + train(status=1)
+                             + update(prediction(stop=b'112S')) + train(stop=b'112S', status=0))
+        self.assertEqual(batch.future, 1)  # origin departure is still in the future
+        self.assertTrue(128 < self.speed() < 255)
+        self.board.control.change('direction', 'Northbound')
+        self.assertEqual(self.speed(), 128)
+        self.board.control.change('direction', 'Both')
+        self.board.control.change('route', '6')
+        self.assertEqual(self.speed(), 128)
+        self.board.control.change('route', '6X')
+        self.publish(update(prediction(due=80)) + train())
+        self.assertGreater(self.speed(60), 128)
+        self.assertEqual(self.speed(61), 128)
+        plain = self.board.stage()
+        plain.emit('6X', '111N', 2, 'T', '20231114', NOW, 3, 0)
+        self.board.commit('irt', plain, NOW, NOW)
+        self.assertEqual(self.speed(), 128)
+
+    def test_truncated_feed_stays_staged(self):
+        old = self.publish(update(prediction()) + train())
+        decoder = arrival.Decoder(self.board.stage())
+        decoder.feed(HEADER + update(prediction()) + train() + b'\x12')
+        with self.assertRaises(ValueError):
+            decoder.finish()
+        self.assertIs(self.board.feeds['irt'], old)

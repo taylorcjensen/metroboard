@@ -157,8 +157,9 @@ class _Reader:
             if trip and first is not None:
                 self.pos = end
                 break
-        if trip and first:
-            return trip, first
+        # A partial update may predict a later stop without an origin.
+        if trip:
+            return trip, first or 0
 
     def vehicle(self, end):
         self.pos = self.start
