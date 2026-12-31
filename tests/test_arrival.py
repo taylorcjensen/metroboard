@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import patch
 
-from metro import arrival, gtfs
+from metro import arrival, fetch, gtfs
 from metro.core import Board
 from test_gtfs import HEADER, TRIP, message, number, vehicle
 from test_standalone import atlas
@@ -82,6 +83,16 @@ class ArrivalTests(unittest.TestCase):
                         arrival.speeds(b, NOW + age, self.out)
                         actual.append(self.out[0])
                     self.assertEqual(actual, expected)
+
+    @patch.object(fetch.sys, 'platform', 'esp32')
+    def test_portable_feed_path_keeps_compact_predictions_unless_inspecting(self):
+        for inspect in (False, True):
+            batch = Board(atlas(), inspect=inspect).stage()
+            decoder = fetch._decoder(batch, bytearray(gtfs.MAX_RECORD), arrival=True)
+            decoder.feed(HEADER + update(prediction()) + train())
+            self.assertEqual(decoder.finish(), NOW)
+            self.assertEqual(isinstance(batch.eta, bytearray), not inspect)
+            self.assertEqual(list(batch.eta), [NOW + 40 if inspect else 40])
 
     def test_compact_scheduled_origins_use_feed_time(self):
         from test_c3_gtfs import PAIR, FUTURE

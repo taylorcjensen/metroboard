@@ -257,11 +257,25 @@ async def _sync(writer, control, base, previous):
     return revision
 
 
+class _Topics:
+    # Keep one prefix and the existing field names, not a full copy of
+    # every topic in the C3 heap for the lifetime of the connection.
+    def __init__(self, base, control):
+        self.prefix = (base + 'set/').encode()
+        self.fields = ('power', 'brightness') + _fields(control)
+
+    def get(self, topic):
+        if topic.startswith(self.prefix):
+            suffix = topic[len(self.prefix):]
+            for field in self.fields:
+                if field.encode() == suffix:
+                    return field
+
+
 async def _subscribe(reader, writer, base, control):
     # One wildcard subscription, QoS 0; exact topic allowlist in _command.
     await _send(writer, 0x82, b'\x00\x01' + _string(base + 'set/+') + b'\x00')
-    fields = ('power', 'brightness') + _fields(control)
-    commands = {(base + 'set/' + key).encode(): key for key in fields}
+    commands = _Topics(base, control)
     while True:
         header, body = await _read(reader)
         if header == 0x90 and body == b'\x00\x01\x00':

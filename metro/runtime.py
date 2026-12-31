@@ -9,6 +9,7 @@ from .atlas import Atlas
 from .core import Board, CITY, Control, FEEDS, NORMAL, RANDOM, TICK_MASK, WAVE
 from .fetch import buffers, poll, release_for_strip, trust, unix
 from .panel import Panel, PINS, PIXELS, INDICATORS, DIM_FLOOR
+from .wave import HOP
 
 
 def _read(path, missing=None):
@@ -182,6 +183,17 @@ def _release_modes(board):
     gc.collect()
 
 
+def _pace_wave(control, previous, dt, blocked):
+    # A network stall must not skip stops. Retry a deferred frame at the
+    # same wave time. Otherwise leave at least two frames per ride hop.
+    # Don't stretch the live-data timeout once the map has filled.
+    if (control.values["effect"] == WAVE and control.start is not None
+            and (previous - control.start) & TICK_MASK < control.wave.full):
+        limit = 0 if blocked else HOP // 2
+        if dt > limit:
+            control.start = (control.start + dt - limit) & TICK_MASK
+
+
 async def frames(board, panel, watchdog, configured):
     import sys
     esp = None
@@ -197,10 +209,12 @@ async def frames(board, panel, watchdog, configured):
     peak, gap, count = 0, 0, 0
     while True:
         start = time.ticks_ms()
-        gap = max(gap, time.ticks_diff(start, previous))
-        previous = start
+        dt = time.ticks_diff(start, previous)
+        gap = max(gap, dt)
         now = start & TICK_MASK
         panel.buttons(now, board.control)
+        _pace_wave(board.control, previous & TICK_MASK, dt, blocked is not None)
+        previous = start
         stamp = unix()
         frame = board.draw(now, stamp, DIM_FLOOR)
         if esp and revision != board.control.revision and board.control.values['power']:
@@ -254,6 +268,12 @@ async def frames(board, panel, watchdog, configured):
             print("NYC: feeds frames max-work-ms max-gap-ms free", len(board.active),
                   count, peak, gap, gc.mem_free())
             print("NYC: timing-ms", max_draw, max_show, max_interval)
+            if esp and configured.get("mqtt"):
+                free = largest = 0
+                for region in esp.idf_heap_info(esp.HEAP_DATA):
+                    free += region[1]
+                    largest = max(largest, region[2])
+                print("NYC: memory", gc.mem_alloc(), free, largest)
             max_draw = max_show = max_interval = 0
             if board.last_sweep:
                 print("NYC: https", *board.last_sweep)
@@ -320,16 +340,17 @@ async def run():
     board = Board(atlas, control=control)
     board.live = bool(config)
     if config and sys.platform == "esp32":
-        # Load separately from the LED kernels: a device without space for
-        # the optional parser still renders natively and uses Decoder.
-        gc.collect()
-        try:
-            from . import fetch
-            from .c3_gtfs import Projector
-            fetch._projector = Projector
-            print("NYC: decoder 1")
-        except (ImportError, ValueError, MemoryError):
-            print("NYC: decoder 0")
+        # Keep native rendering, but share the portable parser with
+        # Arrival when MQTT has to coexist with TLS and the RMT driver.
+        from . import fetch
+        if not config.get("mqtt"):
+            gc.collect()
+            try:
+                from .c3_gtfs import Projector
+                fetch._projector = Projector
+            except (ImportError, ValueError, MemoryError):
+                pass
+        print("NYC: decoder", int(fetch._projector is not None))
     if not config:
         # The credential-free test image never joins Wi-Fi or fakes live trains.
         board.control.resume = "Comets"

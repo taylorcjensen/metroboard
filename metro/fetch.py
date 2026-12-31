@@ -3,6 +3,7 @@ import asyncio
 from errno import ENOMEM
 import gc
 import ssl
+import sys
 import time
 
 from .core import FEEDS
@@ -160,7 +161,9 @@ async def release_for_strip(board):
 def _decoder(stage, record, arrival=False, watch=None):
     if arrival:
         from .arrival import Decoder as Predictions
-        decoder = Predictions(stage, record, _projector is not None and stage.details is None)
+        # Compact predictions do not depend on the optional native decoder.
+        compact = sys.platform == "esp32" or _projector is not None
+        decoder = Predictions(stage, record, compact and stage.details is None)
     elif _projector is not None and stage.details is None and watch is None:
         return _projector(stage, record)
     else:

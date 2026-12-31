@@ -13,7 +13,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from metro import broker, fetch
 from metro.atlas import Atlas
-from metro.core import Board, Control, NORMAL
+from metro.core import Board, Control, NORMAL, TICK_MASK
+from metro.runtime import _pace_wave
 from metro.lights import PALETTE
 from metro.panel import PIXELS, INDICATORS, Panel
 from metro.wave import HOP, ORIGIN_HOLD, WAVE
@@ -95,6 +96,30 @@ class Launch(unittest.TestCase):
         at, _ = small().network.arrivals(1)
         self.assertEqual(at[0], 65535)  # same LED is not a connection
 
+    def test_wave_takes_local_si_but_trips_can_still_take_express(self):
+        keys = ["142", "301", "S19", "S29", "S30", "S31"]
+        local = ["S31", "S30", "S29", "S19"]
+        services = [("1", keys[:2], 1), ("1", keys[1::-1], 1),
+                    ("SI", local, 2), ("SI", local[::-1], 2),
+                    ("SI", ["S19", "S31"], 1), ("SI", ["S31", "S19"], 1)]
+        data = struct.pack("<4sHHH", b"NYC2", 6, 6, 1) + bytes(12)
+        data += b"".join(struct.pack("<3sH", key.encode(), i) for i, key in enumerate(keys))
+        data += struct.pack("<7H", 6, 0, 1, 2, 3, 4, 5)
+        data += compile_network(keys, services, {}, (("142", "S31"), ("S31", "142")))
+        atlas = Atlas(io.BytesIO(data))
+        c = Control(atlas)
+        for start, path in (("301", local), ("S19", local[::-1])):
+            c.change("origin", start)
+            c._launch()
+            at = [c.wave.at[atlas.led(atlas.find(s))] for s in path]
+            first = HOP + 1350 if start == "301" else 0
+            self.assertEqual(at[0], first + ORIGIN_HOLD if first else 0)
+            self.assertEqual(at[1:], [first + i * HOP + ORIGIN_HOLD for i in range(1, 4)])
+            if start == "S19":
+                self.assertEqual(c.wave.at[0], at[-1] + 1350)
+            times, _ = atlas.network.arrivals(atlas.find(path[0]))
+            self.assertEqual(times[atlas.find(path[-1])], HOP)
+
     def test_transfer_table(self):
         row = dict(from_stop_id="111", to_stop_id="112", transfer_type="2",
                    min_transfer_time="180")
@@ -135,6 +160,26 @@ class Launch(unittest.TestCase):
         self.assertTrue(c.change("origin", "Random"))
         self.assertEqual(c.saved()["origin"], "Random")
         self.assertNotIn("effect", c.saved())
+
+    def test_device_wave_never_jumps_a_hop_after_a_stall(self):
+        c = Control(small())
+        prev = TICK_MASK - 200
+        _pace_wave(c, prev, 500, False)  # not yet initialized
+        self.assertEqual(c.advance(prev), 0)
+        age = 0
+        for dt, blocked in ((50, False), (2300, False), (25, True), (300, True), (65, False)):
+            _pace_wave(c, prev, dt, blocked)
+            prev = (prev + dt) & TICK_MASK
+            before, age = age, c.advance(prev)
+            self.assertEqual(age - before, 0 if blocked else min(dt, HOP // 2))
+        prev = (c.start + c.wave.full) & TICK_MASK
+        c.advance(prev)
+        _pace_wave(c, prev, 1500, True)
+        c.advance((prev + 1500) & TICK_MASK)
+        self.assertEqual(c.values["effect"], NORMAL)
+        start = c.start
+        _pace_wave(c, prev, 1000, False)
+        self.assertEqual(c.start, start)
 
     def test_live_wave_waits_for_first_feed_but_times_out(self):
         b = Board(small())
@@ -443,6 +488,11 @@ class RealMap(unittest.TestCase):
         c = board.control
         keys = [atlas.parent(i) for i in range(atlas.count)]
         edges = graph(folder, keys)
+        services = json.loads((folder / "services.json").read_text())
+        island = max((path for route, path, _ in services if route == "SI" and path[0] == "S31"),
+                     key=len)
+        leds = [atlas.led(atlas.find(stop)) for stop in island]
+        self.assertEqual(len(set(leds)), 21)
         for i, key in enumerate(keys):
             with self.subTest(origin=key):
                 times, _ = atlas.network.arrivals(i)
@@ -452,6 +502,11 @@ class RealMap(unittest.TestCase):
                 c.change("effect", WAVE)
                 frame = board.draw(0, 0)
                 self.assertEqual(c.wave.origin, key)
+                index = island.index(key) if key in island else 0
+                ferry = 0 if key in island else times[atlas.find("S31")]
+                for pos, led in enumerate(leds):
+                    t = ferry + abs(pos - index) * HOP
+                    self.assertEqual(c.wave.at[led], t + ORIGIN_HOLD if t else 0)
                 on = [j for j in range(atlas.size) if any(frame[3*j:3*j+3])]
                 self.assertEqual(on, [atlas.led(i)])
                 if key == "301":

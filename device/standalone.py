@@ -37,9 +37,12 @@ def load():
         from metro.runtime import run
         return run
 
+    import json
     import network
     import socket
     import ssl
+    with open("local.json") as f:
+        mqtt = bool(json.load(f).get("mqtt"))
     station = network.WLAN(network.WLAN.IF_STA)
     station.active(True)
     station.config(pm=network.WLAN.PM_NONE)
@@ -47,10 +50,19 @@ def load():
     # MicroPython 1.25 doubles its GC heap on demand. Force the first split
     # while two native TLS buffers are reserved so Wi-Fi can still receive
     # full packets later. Neither socket connects or sends a request.
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     reserved = []
     try:
+        context = None
         for _ in range(2):
+            # With a permanent MQTT socket, reserve the native certificate
+            # storage too. Otherwise the growing GC heap can take the space
+            # needed to write a frame while a train response is in flight.
+            if context is None or mqtt:
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                if mqtt:
+                    context.verify_mode = ssl.CERT_REQUIRED
+                    with open("mta.der", "rb") as cert:
+                        context.load_verify_locations(cadata=cert.read())
             sock = socket.socket()
             try:
                 reserved.append(context.wrap_socket(sock, server_hostname="api-endpoint.mta.info",
@@ -63,7 +75,10 @@ def load():
         # can leave too little room for live TLS and RMT at the same time.
         try:
             from metro import c3
-            from metro import c3_gtfs
+            # MQTT needs the RAM otherwise used by the optional native
+            # decoder. Viper code cannot be unloaded on this port.
+            if not mqtt:
+                from metro import c3_gtfs
         except (ImportError, ValueError, MemoryError):
             pass  # runtime selects the available accelerators independently
         pad = bytearray(26000)
