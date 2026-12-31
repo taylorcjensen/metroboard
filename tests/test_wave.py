@@ -13,7 +13,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from metro import broker, fetch
 from metro.atlas import Atlas
-from metro.core import Board, NORMAL
+from metro.core import Board, Control, NORMAL, TICK_MASK
+from metro.runtime import _pace_wave
 from metro.lights import PALETTE
 from metro.panel import PIXELS, INDICATORS, Panel
 from metro.wave import HOP, ORIGIN_HOLD, WAVE
@@ -22,7 +23,7 @@ from tools.local_atlas import load
 from tools.network import compile_network, transfer_rules
 
 
-def small(rules=None):
+def small_data(rules=None):
     # 111 and 112 share a bulb but not a station. The A and 3 share
     # 113. Changing lines there requires an explicit self-transfer.
     keys = ["111", "112", "113", "301"]
@@ -33,10 +34,56 @@ def small(rules=None):
     data += b"".join(struct.pack("<3sH", k.encode(), n)
                      for k, n in zip(keys, (1, 1, 2, 0)))
     data += struct.pack("<4H", 3, 0, 1, 2)
-    return Atlas(io.BytesIO(data + compile_network(keys, lines, edges, ())))
+    return data + compile_network(keys, lines, edges, ())
+
+
+def small(rules=None):
+    return Atlas(io.BytesIO(small_data(rules)))
 
 
 class Launch(unittest.TestCase):
+    def test_compact_map_reuses_launch_and_reads_new_routes_and_effects(self):
+        rules = {('112', '301'): 200, ('113', '301'): 200, ('113', '113'): 405}
+        reference = Board(small(rules))
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / 'stations.dat'
+            file.write_bytes(small_data(rules))
+            with file.open('rb') as stream:
+                atlas = Atlas(stream)
+            control = Control(atlas)
+            control._launch()
+            first = control.wave
+            atlas.compact(file)
+            compact = Board(atlas, control=control)
+            self.assertIs(compact.control, control)
+            self.assertEqual(compact.draw(0, 0), reference.draw(0, 0))
+            self.assertIs(control.wave, first)
+            for board in (compact, reference):
+                self.assertTrue(board.control.change('origin', '112'))
+                self.assertTrue(board.control.change('journey', 'List'))
+                self.assertTrue(board.control.change('pairs', '301>112'))
+            for effect in (WAVE, 'Six Degrees', 'Journey', 'Comets', 'Express', 'Home', 'Ripple', 'Rainbow', 'Aurora'):
+                for board in (compact, reference):
+                    self.assertTrue(board.control.change('effect', effect))
+                for t in (0, 770, 2210):
+                    self.assertEqual(compact.draw(t, 0), reference.draw(t, 0), effect)
+            self.assertEqual(control.wave.origin, '112')
+
+    def test_compact_table_partial_last_page_and_backward_walk(self):
+        from metro.atlas import _Words
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / 'words'
+            file.write_bytes(b'header' + struct.pack('<1027H', *range(1027)) + b'tail')
+            table = _Words(file, 6, 1027)
+            for i in (0, 510, 511, 512, 513, 1025, 1026, 1024, 1023, 1):
+                self.assertEqual(table[i], i)
+            for i in (-1, 1027):
+                with self.assertRaises(IndexError):
+                    table[i]
+            file.write_bytes(b'header')
+            with self.assertRaises(ValueError):
+                table[900]
+
     def test_transfer_requires_permission_even_at_same_parent(self):
         at, _ = small({}).network.arrivals(3)
         self.assertEqual(at[1], 65535)
@@ -48,6 +95,30 @@ class Launch(unittest.TestCase):
         self.assertEqual(hue[3], PALETTE["3"])
         at, _ = small().network.arrivals(1)
         self.assertEqual(at[0], 65535)  # same LED is not a connection
+
+    def test_wave_takes_local_si_but_trips_can_still_take_express(self):
+        keys = ["142", "301", "S19", "S29", "S30", "S31"]
+        local = ["S31", "S30", "S29", "S19"]
+        services = [("1", keys[:2], 1), ("1", keys[1::-1], 1),
+                    ("SI", local, 2), ("SI", local[::-1], 2),
+                    ("SI", ["S19", "S31"], 1), ("SI", ["S31", "S19"], 1)]
+        data = struct.pack("<4sHHH", b"NYC2", 6, 6, 1) + bytes(12)
+        data += b"".join(struct.pack("<3sH", key.encode(), i) for i, key in enumerate(keys))
+        data += struct.pack("<7H", 6, 0, 1, 2, 3, 4, 5)
+        data += compile_network(keys, services, {}, (("142", "S31"), ("S31", "142")))
+        atlas = Atlas(io.BytesIO(data))
+        c = Control(atlas)
+        for start, path in (("301", local), ("S19", local[::-1])):
+            c.change("origin", start)
+            c._launch()
+            at = [c.wave.at[atlas.led(atlas.find(s))] for s in path]
+            first = HOP + 1350 if start == "301" else 0
+            self.assertEqual(at[0], first + ORIGIN_HOLD if first else 0)
+            self.assertEqual(at[1:], [first + i * HOP + ORIGIN_HOLD for i in range(1, 4)])
+            if start == "S19":
+                self.assertEqual(c.wave.at[0], at[-1] + 1350)
+            times, _ = atlas.network.arrivals(atlas.find(path[0]))
+            self.assertEqual(times[atlas.find(path[-1])], HOP)
 
     def test_transfer_table(self):
         row = dict(from_stop_id="111", to_stop_id="112", transfer_type="2",
@@ -89,6 +160,26 @@ class Launch(unittest.TestCase):
         self.assertTrue(c.change("origin", "Random"))
         self.assertEqual(c.saved()["origin"], "Random")
         self.assertNotIn("effect", c.saved())
+
+    def test_device_wave_never_jumps_a_hop_after_a_stall(self):
+        c = Control(small())
+        prev = TICK_MASK - 200
+        _pace_wave(c, prev, 500, False)  # not yet initialized
+        self.assertEqual(c.advance(prev), 0)
+        age = 0
+        for dt, blocked in ((50, False), (2300, False), (25, True), (300, True), (65, False)):
+            _pace_wave(c, prev, dt, blocked)
+            prev = (prev + dt) & TICK_MASK
+            before, age = age, c.advance(prev)
+            self.assertEqual(age - before, 0 if blocked else min(dt, HOP // 2))
+        prev = (c.start + c.wave.full) & TICK_MASK
+        c.advance(prev)
+        _pace_wave(c, prev, 1500, True)
+        c.advance((prev + 1500) & TICK_MASK)
+        self.assertEqual(c.values["effect"], NORMAL)
+        start = c.start
+        _pace_wave(c, prev, 1000, False)
+        self.assertEqual(c.start, start)
 
     def test_live_wave_waits_for_first_feed_but_times_out(self):
         b = Board(small())
@@ -138,7 +229,9 @@ class FeedConnections(unittest.IsolatedAsyncioTestCase):
         with patch.object(fetch, "FEEDS", ("irt", "si")), \
                 patch.object(asyncio, "open_connection", AsyncMock(return_value=peer)) as dial, \
                 patch.object(asyncio, "sleep", AsyncMock()):
-            await fetch.poll(b, None, once=True)
+            scratch = fetch.buffers()
+            with patch.object(fetch, 'buffers', side_effect=AssertionError('allocated twice')):
+                await fetch.poll(b, None, once=True, scratch=scratch)
         self.assertEqual(b.last_sweep, (1, 2))
         self.assertEqual(list(b.feeds), ["irt", "si"])
         self.assertFalse(b.errors)
@@ -147,6 +240,58 @@ class FeedConnections(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"Connection: keep-alive", first.args[0])
         self.assertIn(b"Connection: close", last.args[0])
         peer[1].wait_closed.assert_awaited_once()
+
+    async def test_keep_alive_between_sweeps_and_retire_on_schedule(self):
+        b = Board(small())
+        shared = self.peer((self.ok + self.fixed) * 4)
+        renewed = self.peer(self.ok + self.fixed)
+        reports = []
+
+        async def pause(delay):
+            if not delay:  # A cooperative yield while reading the response body.
+                return
+            reports.append(b.last_sweep)
+            if len(reports) == 5:
+                raise asyncio.CancelledError()
+
+        with patch.object(fetch, "FEEDS", ("irt", "si")), \
+                patch.object(fetch, "_MAX_SWEEPS", 2), \
+                patch.object(asyncio, "open_connection", AsyncMock(side_effect=[shared, renewed])), \
+                patch.object(asyncio, "sleep", side_effect=pause):
+            with self.assertRaises(asyncio.CancelledError):
+                await fetch.poll(b, None)
+        self.assertEqual(reports, [None, None, (1, 2), (1, 2), (0, 2)])
+        self.assertFalse(b.errors)
+        self.assertIsNone(b.idle_link)
+        for _, writer in (shared, renewed):
+            writer.wait_closed.assert_awaited_once()
+        requests = shared[1].write.call_args_list
+        self.assertEqual(len(requests), 4)
+        for req in requests[:-1]:
+            self.assertIn(b"Connection: keep-alive", req.args[0])
+        self.assertIn(b"Connection: close", requests[-1].args[0])
+        renewed[1].write.assert_called_once()
+
+    async def test_native_memory_error_is_distinct_from_network_outage(self):
+        from errno import ENOMEM, ETIMEDOUT
+        from metro.core import FEEDS
+        from metro.runtime import _exhausted
+
+        b = Board(small())
+        with patch.object(asyncio, "sleep", AsyncMock()):
+            for error, exhausted in ((OSError(ETIMEDOUT), False), (OSError(), False),
+                                     (MemoryError(), True), (OSError(ENOMEM), True)):
+                with patch.object(asyncio, "open_connection", AsyncMock(side_effect=error)):
+                    await fetch.poll(b, None, once=True)
+                self.assertEqual(_exhausted(b), exhausted)
+        b.control.change("power", False)
+        self.assertFalse(_exhausted(b))
+        b.control.change("power", True)
+        b.active = (FEEDS[-1],)
+        self.assertFalse(_exhausted(b))
+        b.active = ()
+        b.errors[FEEDS[-1]] = "TimeoutError"
+        self.assertFalse(_exhausted(b))
 
     async def test_close_or_incomplete_response_never_reused(self):
         for response, valid in (
@@ -343,6 +488,11 @@ class RealMap(unittest.TestCase):
         c = board.control
         keys = [atlas.parent(i) for i in range(atlas.count)]
         edges = graph(folder, keys)
+        services = json.loads((folder / "services.json").read_text())
+        island = max((path for route, path, _ in services if route == "SI" and path[0] == "S31"),
+                     key=len)
+        leds = [atlas.led(atlas.find(stop)) for stop in island]
+        self.assertEqual(len(set(leds)), 21)
         for i, key in enumerate(keys):
             with self.subTest(origin=key):
                 times, _ = atlas.network.arrivals(i)
@@ -352,6 +502,11 @@ class RealMap(unittest.TestCase):
                 c.change("effect", WAVE)
                 frame = board.draw(0, 0)
                 self.assertEqual(c.wave.origin, key)
+                index = island.index(key) if key in island else 0
+                ferry = 0 if key in island else times[atlas.find("S31")]
+                for pos, led in enumerate(leds):
+                    t = ferry + abs(pos - index) * HOP
+                    self.assertEqual(c.wave.at[led], t + ORIGIN_HOLD if t else 0)
                 on = [j for j in range(atlas.size) if any(frame[3*j:3*j+3])]
                 self.assertEqual(on, [atlas.led(i)])
                 if key == "301":

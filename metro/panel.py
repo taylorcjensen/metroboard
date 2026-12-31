@@ -7,17 +7,13 @@ PINS = (3, 1, 4, 5, 6)
 INDICATORS = 13
 # The rear labeling order is not necessarily the selector order.
 _KEYS = ("color", "brightness", "motion", "cadence", "direction")
-_MODES = (OPTIONS["color"], (64, 160, 255), OPTIONS["motion"],
+_MODES = (OPTIONS["color"], (64, 128, 255), OPTIONS["motion"],
           OPTIONS["cadence"], ("Northbound", "Southbound", "Both"))
 _BASE = (0, 2, 5, 7, 10)
 
-# Conservative initial bench limits in PWM counts, NOT a current rating.
-# Bound both individual channels and the sum across all front LEDs. Use
-# truncation, not rounding up hundreds of channels in a full-panel effect.
-CHANNEL = 20
-BUDGET = 4200
-# The dimmest steady hue (gray shuttles) must still reach a PWM count of one.
-DIM_FLOOR = 32
+# NYC TX1812, voltage code 35. Independent full-scale RGB outputs, not a
+# combined power rating. Keep RGB order until the final strip write.
+RGB_MAX = (61, 56, 59)
 
 
 class Panel:
@@ -33,8 +29,6 @@ class Panel:
         self.held = 0
         self.changed = 0
         self.preview = None
-        self.scale = -1
-        self.lut = bytearray(256)
 
     def buttons(self, now, control):
         pressed = 0
@@ -76,19 +70,12 @@ class Panel:
             return False
         self.dark = False
         native = lights._c3
-        total = native.total(frame) if native else sum(frame)
-        scale = min(CHANNEL * 256, (BUDGET * 255 * 256) // total) if total else 0
-        lut = self.lut
-        if scale != self.scale:
-            if native:
-                native.scale_table(lut, scale)
-            else:
-                for k in range(256):
-                    lut[k] = k * scale // (255 * 256)
-            self.scale = scale
+        # The mixer has already applied motion, color blends and overlays.
+        # Round once for brightness and calibration together, never per gain.
+        brightness = min(255, max(0, settings["brightness"]))
         buf = self.strip.buf
         if native:
-            changed = native.grb(frame, buf, lut)
+            changed = native.grb(frame, buf, RGB_MAX, brightness)
             # Compare the final PWM, not the original RGB. A latched strip
             # needs no RMT transaction until a visible channel changes.
             # Always refresh rear previews and reassert static frames at 1 s.
@@ -96,10 +83,13 @@ class Panel:
                     and self.latched is not None and (now - self.latched) & TICK_MASK < 1000):
                 return False
         else:
+            red = RGB_MAX[0] * brightness
+            green = RGB_MAX[1] * brightness
+            blue = RGB_MAX[2] * brightness
             for j in range(0, len(frame), 3):
-                buf[j] = lut[frame[j + 1]]
-                buf[j + 1] = lut[frame[j]]
-                buf[j + 2] = lut[frame[j + 2]]
+                buf[j] = (frame[j + 1] * green + 32512) // 65025
+                buf[j + 1] = (frame[j] * red + 32512) // 65025
+                buf[j + 2] = (frame[j + 2] * blue + 32512) // 65025
         for j in range(len(frame), len(buf)):
             buf[j] = 0
         if self.preview is not None and (now - self.preview) & TICK_MASK < 5000:
@@ -122,5 +112,6 @@ class Panel:
 
 def _mode(i, value):
     if i == 1:
-        return 0 if value <= 112 else 1 if value <= 207 else 2
+        low, medium, high = _MODES[i]
+        return 0 if 2 * value <= low + medium else 1 if 2 * value <= medium + high else 2
     return _MODES[i].index(value)

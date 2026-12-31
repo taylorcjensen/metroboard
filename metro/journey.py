@@ -2,7 +2,7 @@
 import os
 from array import array
 
-from .lights import _EASE, _HEADS, _put
+from .lights import _COLORS, _EASE, _put
 from .wave import HOP, _INF, _times
 
 _WALK = 255
@@ -125,7 +125,7 @@ class Journey:
         for i in range(len(path) - 3, -1, -3):
             pos = self.atlas.led(path[i]) * 3
             hue = path[i + 1]
-            rgb = _WHITE if hue == _WALK else _HEADS[hue]
+            rgb = _WHITE if hue == _WALK else _COLORS[hue]
             if not i:
                 _put(frame, pos, rgb, level)
                 break

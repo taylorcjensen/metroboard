@@ -157,6 +157,16 @@ class BrokerTest(unittest.IsolatedAsyncioTestCase):
 
 
 class ConnectTest(unittest.TestCase):
+    def test_topic_match_is_exact_and_only_exposes_supported_fields(self):
+        topics = broker._Topics(BASE, Control())
+        for name in ('power', 'brightness', 'motion', 'effect'):
+            self.assertEqual(topics.get((BASE + 'set/' + name).encode()), name)
+        for topic in ('set/', 'set/motion/extra', 'set/motions', 'set/home',
+                      'set/leave_by', 'state/power'):
+            self.assertIsNone(topics.get((BASE + topic).encode()))
+        self.assertIsNone(topics.get(b'metroboard/other/set/motion'))
+        self.assertIsNone(topics.get((BASE + 'set/').encode() + b'\xff'))
+
     def test_auth_flags_and_will(self):
         config = {'username': 'example', 'password': 'sample'}
         self.assertEqual(broker._connect(config, 'test', 'status'),

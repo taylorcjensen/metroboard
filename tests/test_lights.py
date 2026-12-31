@@ -2,6 +2,7 @@ import unittest
 from array import array
 
 from metro.lights import DURATIONS, Renderer
+from tools.simulate import preview
 
 
 NORMAL = 'Normal (Trains)'
@@ -17,7 +18,7 @@ class LightsTest(unittest.TestCase):
 
     def draw(self, t, **settings):
         self.settings.update(settings)
-        return bytes(self.renderer.draw(t, self.settings, t))
+        return preview(self.renderer.draw(t, self.settings, t), self.settings["brightness"])
 
     def pixel(self, t, **settings):
         return tuple(self.draw(t, **settings)[:3])
@@ -25,55 +26,63 @@ class LightsTest(unittest.TestCase):
     def test_single_finishes_and_restarts_from_peak_across_wrap(self):
         r = self.renderer
         r.update(iter([(0, 'A', True)]))
-        self.pixel((1 << 29) - 300)
+        self.pixel((1 << 29) - 1200)
         peak = self.pixel(0)
         self.assertEqual(peak[2], 255)
-        falling = self.pixel(700)
+        falling = self.pixel(1600)
         r.update([(0, 'E', False)])
-        self.assertLess(self.pixel(1300)[2], falling[2])
-        self.assertEqual(self.pixel(2400), peak)
-        self.assertEqual(self.pixel(4200), peak)
+        bottom = self.pixel(3000)
+        self.assertLess(bottom[2], falling[2])
+        self.assertEqual(bottom, (0, 0, 0))  # finish the full dip even as the train stops
+        self.assertEqual(self.pixel(6000), peak)
+        self.assertEqual(self.pixel(10500), peak)
         r.update([(0, 'C', True)])
-        self.assertEqual(self.pixel(5100), peak)
-        self.assertLess(self.pixel(6400)[2], peak[2])
-        self.assertEqual(self.pixel(7500), peak)
+        self.assertEqual(self.pixel(12750), peak)
+        self.assertEqual(self.pixel(15750), bottom)
+        self.assertEqual(self.pixel(18750), peak)
 
     def test_shared_turns_merge_duplicates_and_latch_motion(self):
         r = self.renderer
         snapshot = [(0, '1', False), (0, 'A', True), (0, 'C', True)]
         r.update(iter(snapshot))
         self.pixel(0)
-        red = self.pixel(300)
-        self.assertEqual(self.pixel(700), red)
+        red = self.pixel(1200)
+        self.assertEqual(self.pixel(1600), red)
         r.update(reversed(snapshot))
-        self.assertEqual(self.pixel(2300), red)  # 2 s steady after the entry fade
-        blend = self.pixel(2700)
-        blue = self.pixel(3100)  # 800 ms to change colors
+        self.assertEqual(self.pixel(6200), red)  # 5 s steady after the entry fade
+        blend = self.pixel(7200)
+        blue = self.pixel(8200)  # 2 s to change colors
         self.assertGreater(red[0], blue[0])
         self.assertGreater(blend[0], blue[0])
         self.assertGreater(blend[2], red[2])
-        self.pixel(3500)
+        self.pixel(9200)
         r.update([(0, '1', False), (0, 'A', False)])
-        self.assertLess(self.pixel(4100)[2], blue[2])
-        self.assertEqual(self.pixel(5100), blue)
-        self.assertEqual(self.pixel(5900), red)
-        self.assertEqual(self.pixel(9700), blue)
+        self.assertTrue(any(self.pixel(10600)))
+        self.assertEqual(self.pixel(10700), (0, 0, 0))
+        self.assertTrue(any(self.pixel(10800)))
+        self.assertEqual(self.pixel(13200), blue)
+        self.assertEqual(self.pixel(15200), red)
+        self.assertEqual(self.pixel(24700), blue)
         r.update(snapshot)
-        self.assertEqual(self.pixel(9800), blue)
-        self.assertLess(self.pixel(15300)[2], blue[2])
+        self.assertEqual(self.pixel(24950), blue)
+        self.assertLess(self.pixel(38700)[2], blue[2])
 
-    def test_same_hue_gets_both_turns_including_white(self):
+    def test_same_hue_holds_for_one_second_then_pulses_for_six_including_white(self):
         for color in ('Line colors', 'Warm white'):
             self.setUp()
             self.renderer.update([(0, '6X', True), (0, '4', False), (0, '5', False)])
             self.pixel(0, color=color)
-            high = self.pixel(300)
-            self.assertEqual(high, self.pixel(700))
-            self.assertEqual(high, self.pixel(3100))
-            self.assertLess(sum(self.pixel(4100)), sum(high))
-            self.assertEqual(high, self.pixel(5100))
-            self.pixel(5900, motion='Solid')
-            self.assertEqual(high, self.pixel(9700))
+            high = self.pixel(1200)
+            self.assertEqual(high, self.pixel(2200))
+            self.assertLess(sum(self.pixel(2300)), sum(high))
+            self.assertEqual(self.pixel(5200), (0, 0, 0))
+            self.assertLess(sum(self.pixel(8100)), sum(high))
+            self.assertEqual(high, self.pixel(8200))
+            self.assertEqual(high, self.pixel(9200))
+            self.assertEqual(self.pixel(12200), (0, 0, 0))
+            self.assertEqual(high, self.pixel(15200))
+            self.pixel(15200, motion='Solid')
+            self.assertEqual(high, self.pixel(19000))
 
     def test_fade_retargets_without_flash(self):
         self.renderer.update([(0, '7X', False)])
@@ -82,12 +91,12 @@ class LightsTest(unittest.TestCase):
         self.assertGreater(sum(part), 0)
         self.renderer.update([(0, 'FX', False)])
         self.assertEqual(self.pixel(150), part)
-        orange = self.pixel(450)
+        orange = self.pixel(1350)
         self.assertGreater(orange[0], part[0])
         self.renderer.update([])
-        self.assertEqual(self.pixel(460), orange)
-        self.assertGreater(sum(self.pixel(600)), 0)
-        self.assertFalse(any(self.draw(760)))
+        self.assertEqual(self.pixel(1360), orange)
+        self.assertGreater(sum(self.pixel(1500)), 0)
+        self.assertFalse(any(self.draw(2560)))
 
     def test_route_coverage_and_filter_boundary(self):
         routes = '1 2 3 4 5 6 6X 7 7X A C E B D F FX M G J Z L N Q R W GS FS H SI'.split()
@@ -95,7 +104,7 @@ class LightsTest(unittest.TestCase):
         r.update([(i, route, False) for i, route in enumerate(routes)] +
                  [(-1, '1', False), (464, 'G', False), (len(routes), '?', False)])
         r.draw(0, self.settings, 0)
-        frame = r.draw(300, self.settings, 0)
+        frame = r.draw(1200, self.settings, 0)
         for i, route in enumerate(routes):
             self.assertTrue(any(frame[i * 3:i * 3 + 3]), route)
         self.assertFalse(any(frame[-3:]))
@@ -117,7 +126,7 @@ class LightsTest(unittest.TestCase):
         r = self.renderer
         r.update([(0, '1', False)])
         buf = r.draw(0, self.settings, 0)
-        train = self.draw(300)
+        train = self.draw(1200)
         for name in (*DURATIONS, *LOOPS):
             with self.subTest(name=name):
                 frames = [self.draw(t, effect=name, brightness=255, power=True,
@@ -140,14 +149,14 @@ class LightsTest(unittest.TestCase):
     def test_return_from_effect_shows_current_snapshot(self):
         self.renderer.update([(0, '1', False)])
         self.draw(0)
-        self.draw(300)
-        self.draw(400, effect='Rainbow')
+        self.draw(1200)
+        self.draw(1300, effect='Rainbow')
         self.renderer.update([(1, '2', False)])
-        frame = self.draw(500, effect=NORMAL)
+        frame = self.draw(1400, effect=NORMAL)
         self.assertFalse(any(frame[:3]))
         self.assertEqual(frame[3], 255)
-        self.assertFalse(any(self.draw(510, power=False)))
-        self.assertEqual(self.draw(520, power=True, brightness=42)[3], 42)
+        self.assertFalse(any(self.draw(1500, power=False)))
+        self.assertEqual(self.draw(1600, power=True, brightness=42)[3], 42)
 
     def test_full_map_large_clocks(self):
         r = Renderer(bytes(i % 256 for i in range(928)), [array('H', range(464))])

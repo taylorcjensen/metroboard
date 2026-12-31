@@ -5,10 +5,10 @@ import json
 import time
 from pathlib import Path
 
-from metro.core import Board, FEEDS
+from metro.core import Board, FEEDS, MAX_WALK, NORMAL
 from metro.degrees import COLORS
-from metro.fetch import poll, trust, unix
-from metro.arrival import Decoder
+from metro.fetch import _decoder, poll, trust, unix
+from metro.leave import Departures
 from metro.wave import WAVE
 from tools.local_atlas import DEFAULT, ROOT, load
 
@@ -21,12 +21,24 @@ def _tick():
     return time.monotonic_ns() // 1_000_000
 
 
+def preview(frame, brightness):
+    """A screen has full-scale RGB channels, not the panel's GRB calibration."""
+    return bytes((v * brightness + 127) // 255 for v in frame)
+
+
 class Simulator:
     def __init__(self, folder=DEFAULT, replay=None, demo=False, origin=None):
         atlas, _, panel = load(folder)
         self.board = Board(atlas, inspect=True)
         if origin is not None and not self.board.control.change("origin", origin):
             raise ValueError("invalid startup station")
+        services = json.loads((folder / "services.json").read_text())
+        self.routes = {}
+        for route, stops, _ in services:
+            for stop in stops[:-1]:
+                self.routes.setdefault(stop, set()).add(route)
+        panel["services"] = {key: sorted(routes) for key, routes in self.routes.items()}
+        panel["rail"] = list(self.board.control.rail or ())
         panel["degrees"] = COLORS
         panel["options"] = dict(self.board.control.options,
                                 home=[atlas.parent(i) for i in range(atlas.count)])
@@ -41,27 +53,32 @@ class Simulator:
         self.start = _tick()
         self.viewed = asyncio.Event()
         self.demo_step = -1
+        self.loaded_watch = None
+        self.replay = replay
         if replay:
             for name in FEEDS:
-                stage = self.board.stage()
-                decoder = Decoder(stage)
-                with (replay / (name + ".pb")).open("rb") as f:
-                    while True:
-                        data = f.read(768)
-                        if not data:
-                            break
-                        decoder.feed(data)
-                stamp = decoder.finish()
-                self.board.commit(name, stage, stamp, stamp)
+                self._recording(name)
             self.frozen = max(b.stamp for b in self.board.feeds.values())
         elif demo:
             self.frozen = self.demo_epoch = unix()
             self.examples = {}
-            services = json.loads((folder / "services.json").read_text())
-            for route, stops, _ in sorted(services, key=lambda row: -row[2]):
+            self.patterns = sorted(services, key=lambda row: -row[2])
+            for route, stops, _ in self.patterns:
                 self.examples.setdefault(route, stops)
         self.frame = b""
         self.render()
+
+    def _recording(self, name, watch=None):
+        stage = self.board.stage()
+        decoder = _decoder(stage, None, arrival=True, watch=watch)
+        with (self.replay / (name + ".pb")).open("rb") as f:
+            while True:
+                data = f.read(768)
+                if not data:
+                    break
+                decoder.feed(data)
+        stamp = decoder.finish()
+        self.board.commit(name, stage, stamp, stamp)
 
     def demo(self, step):
         self.demo_step = step
@@ -81,7 +98,42 @@ class Simulator:
                 stage.emit(route, stop, 1 if (step + i + offset) % 2 else 2,
                            "demo-%s-%s" % (route, offset), "", 0, 2, 0)
         # Keep demo observations separate from real MTA forecasts and alerts.
-        self.frozen = self.demo_epoch + step * 16
+        watch = self.board.control.watch
+        if self.loaded_watch and watch != self.loaded_watch:
+            self.board.feeds.pop(self.loaded_watch[0], None)
+        if watch:
+            name, route, platform = watch
+            part = stage if name == "irt" else self.board.stage()
+            part.departures = Departures(watch)
+            if watch != self.loaded_watch:
+                self.demo_anchor = self.frozen
+            if route in self.routes.get(platform[:3], ()):
+                # Fixed departures: changing the walk time moves the dots,
+                # not the trains. Default walk gives minute 3, 8, etc.
+                gap = 5 * 60
+                first = self.demo_anchor + (5 + 3) * 60
+                first += max(0, (self.frozen - first) // gap) * gap
+                end = self.frozen + MAX_WALK + len(self.board.control.rail) * 60
+                path = next(stops for line, stops, _ in self.patterns
+                            if line == route and platform[:3] in stops[:-1])
+                if platform[-1] == "S":
+                    path = path[::-1]
+                index = path.index(platform[:3])
+                for due in range(first, end + gap, gap):
+                    part.departures.times.append(due)
+                    seconds = due - self.frozen
+                    if not 0 <= seconds <= 16 * 60:
+                        continue
+                    # Synthetic approaching trains, with stable identities
+                    # and a current stop distinct from the boarding stop.
+                    pos = max(0, index - seconds // 180)
+                    stop = path[pos] + platform[-1]
+                    offset = part.emit(route, stop, 1 if seconds < 30 else 2,
+                                       "demo-watch-%s" % due, "demo", self.frozen, pos + 2, 0)
+                    part.departures.sequence = index + 2
+                    part.departures.position(offset, stop, pos + 2, self.frozen)
+            if part is not stage:
+                self.board.commit(name, part, self.frozen, self.frozen)
         stage.eta = [self.frozen + 1 + (j * 19 + step * 7) % 120
                      for j in range(len(stage.details))]
         self.board.commit("irt", stage, self.frozen, self.frozen)
@@ -91,9 +143,17 @@ class Simulator:
 
     def render(self):
         ms = _tick() - self.start
-        if self.mode == "demo" and self.board.control.values["power"] and ms // 3200 != self.demo_step:
-            self.demo(ms // 3200)
-        self.frame = bytes(self.board.draw(ms, self.frozen or unix()))
+        watch = self.board.control.watch
+        if self.board.control.values["power"]:
+            if self.mode == "demo":
+                self.frozen = max(self.frozen, self.demo_epoch + ms // 1000)
+                if ms // 3200 != self.demo_step or watch != self.loaded_watch:
+                    self.demo(ms // 3200)
+            elif self.replay and watch and watch != self.loaded_watch:
+                self._recording(watch[0], watch)
+            self.loaded_watch = watch
+        frame = self.board.draw(ms, self.frozen or unix())
+        self.frame = preview(frame, self.board.control.values["brightness"])
 
     async def animate(self):
         # The first viewer sees the origin even if the server started hours ago.
@@ -111,6 +171,17 @@ class Simulator:
                         trains=[], feeds=[], visible=0, wave_origin=None,
                         home_stop=board.control.home_name())
         board.refresh(now)
+        countdown = board.renderer.countdown
+        rail = ()
+        leave_in = next_leave = mine = None
+        if countdown and board.control.values["effect"] == NORMAL:
+            if board.control.values["leave_by"]:
+                rail = countdown.rail
+            if countdown.times is not None:
+                leave_in = sorted(countdown.remaining())
+                next_leave = countdown.next_in
+                if countdown.offset is not None:
+                    mine = board.control.watch[0], countdown.offset // 3
         trains, feeds = [], []
         for name in FEEDS:
             part = board.feeds.get(name)
@@ -122,19 +193,22 @@ class Simulator:
             if name not in board.active:
                 continue
             for i, key, route, moving in part.rows(board.control.values):
+                led = board.atlas.led(key >> 1)
+                if led in rail:
+                    continue
                 trip, date, seen, sequence = part.details[i]
                 d = "S" if key & 1 else "N"
-                trains.append(dict(led=board.atlas.led(key >> 1), route=route, direction=d,
+                trains.append(dict(led=led, route=route, direction=d, mine=mine == (name, i),
                                    stop=board.atlas.parent(key >> 1) + d, moving=moving,
                                    trip=trip, date=date, timestamp=seen, sequence=sequence,
                                    eta=part.eta[i] if hasattr(part, "eta") else 0))
         alerts = board.current_alerts(now)
         return dict(values=board.control.values, revision=board.control.revision, mode=self.mode,
                     feeds=feeds, trains=trains, visible=len(trains), now=now,
-                    home_stop=board.control.home_name(),
+                    home_stop=board.control.home_name(), leave_in=leave_in, next_leave=next_leave,
                     scene_origin=getattr(board.renderer.scene, "origin", None),
                     destination=getattr(board.renderer.scene, "destination", None),
-                    affected=([i for i, value in enumerate(alerts) if value]
+                    affected=([i for i, value in enumerate(alerts) if value and i not in rail]
                               if alerts is not None else None),
                     alert_error=board.errors.get("alerts"),
                     wave_origin=board.control.wave.origin if board.control.values["effect"] == WAVE else None)

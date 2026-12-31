@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import patch
 
-from metro import arrival, gtfs
+from metro import arrival, fetch, gtfs
 from metro.core import Board
 from test_gtfs import HEADER, TRIP, message, number, vehicle
 from test_standalone import atlas
@@ -52,6 +53,60 @@ class ArrivalTests(unittest.TestCase):
         self.assertLess(self.speed(), self.speed(10))
         self.assertEqual(self.speed(20), 255)
         self.assertEqual(self.speed(41), 128)
+
+    def test_reuse_window_and_preserve_overlapping_pair(self):
+        # Put the prediction near the front of a long update, where the
+        # following vehicle would overwrite it in a shared record buffer.
+        for pad in (0, 2300, 3850):
+            first = update(prediction() + message(20, bytes(pad)))
+            second = train() if pad < 3850 else message(2, message(21, bytes(650)) + train()[2:])
+            with self.subTest(padding=pad):
+                batch = self.publish(first + second + train())
+                self.assertEqual(list(batch.eta), [NOW + 40, 0])
+
+    def test_compact_pulses_match_inspection_and_keep_late_headers(self):
+        for due in (None, -5, 0, 40, 119, 120, 179, 180, 254, 255, 330):
+            data = update(prediction(due=due)) + train()
+            self.publish(data)
+            expected = [self.speed(age) for age in (-30, 0, 10, 30, 59, 60)]
+            for payload in (HEADER + data, data + HEADER):
+                with self.subTest(due=due, header_first=payload.startswith(HEADER)):
+                    b = Board(atlas())
+                    part = b.stage()
+                    dec = arrival.Decoder(part, compact=True)
+                    dec.feed(payload)
+                    b.commit('irt', part, dec.finish(), NOW)
+                    self.assertEqual(isinstance(part.eta, bytearray), payload.startswith(HEADER))
+                    actual = []
+                    for age in (-30, 0, 10, 30, 59, 60):
+                        b.refresh(NOW + age)
+                        arrival.speeds(b, NOW + age, self.out)
+                        actual.append(self.out[0])
+                    self.assertEqual(actual, expected)
+
+    @patch.object(fetch.sys, 'platform', 'esp32')
+    def test_portable_feed_path_keeps_compact_predictions_unless_inspecting(self):
+        for inspect in (False, True):
+            batch = Board(atlas(), inspect=inspect).stage()
+            decoder = fetch._decoder(batch, bytearray(gtfs.MAX_RECORD), arrival=True)
+            decoder.feed(HEADER + update(prediction()) + train())
+            self.assertEqual(decoder.finish(), NOW)
+            self.assertEqual(isinstance(batch.eta, bytearray), not inspect)
+            self.assertEqual(list(batch.eta), [NOW + 40 if inspect else 40])
+
+    def test_compact_scheduled_origins_use_feed_time(self):
+        from test_c3_gtfs import PAIR, FUTURE
+        b = Board(atlas())
+        part = b.stage()
+        dec = arrival.Decoder(part, compact=True)
+        dec.feed(HEADER + PAIR + FUTURE)
+        self.assertFalse(part.pending)
+        with self.assertRaises(ValueError):
+            part.seal(NOW + 1)  # The early origin decisions depend on the feed clock.
+        b.commit('irt', part, dec.finish(), NOW)
+        self.assertEqual(part.future, 1)
+        self.assertNotEqual(part.entries[2], 255)
+        self.assertEqual(part.entries[5], 255)
 
     def test_no_guessing(self):
         good = update(prediction())

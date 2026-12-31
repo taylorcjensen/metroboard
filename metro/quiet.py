@@ -27,7 +27,8 @@ def _color(mask, white):
             count += 1
         hues >>= 2
         i += 1
-    return red // count, green // count, blue // count
+    half = count // 2
+    return (red + half) // count, (green + half) // count, (blue + half) // count
 
 
 class Quiet:

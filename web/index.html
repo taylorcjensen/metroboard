@@ -67,6 +67,37 @@
           <input id="disruptions" type="checkbox" role="switch">
         </label>
         <p id="alertNote" hidden></p>
+        <section class="tour" id="leavePanel" hidden>
+          <hr>
+          <div class="row">
+            <h2><label for="leave_by">Leave by</label></h2>
+            <label class="switch">Staten Island lights
+              <input id="leave_by" type="checkbox" role="switch">
+            </label>
+          </div>
+          <label class="row switch" for="my_train">My Train
+            <input id="my_train" type="checkbox" role="switch">
+          </label>
+          <div class="tour" id="leaveControls" hidden>
+            <label for="leave_station">Boarding station</label>
+            <select id="leave_station"></select>
+            <div class="leaveService">
+              <label>Train<select id="leave_route"></select></label>
+              <label>Direction<select id="leave_direction"></select></label>
+            </div>
+            <p id="leaveWarning" hidden></p>
+            <div class="row walk">
+              <span>Time to platform</span>
+              <label><input id="walkMin" type="number" required min="0" max="99" inputmode="numeric"> min</label>
+              <label><input id="walkSec" type="number" required min="0" max="59" inputmode="numeric"> sec</label>
+            </div>
+            <div id="leaveStatus" role="timer"></div>
+            <p id="mineStatus" hidden></p>
+            <button id="findMine" hidden>Find my train</button>
+            <button id="leaveTrains" hidden>Show trains</button>
+            <p id="leaveHint"></p>
+          </div>
+        </section>
         <hr>
         <div class="row">
           <h2><label for="origin">Startup station</label></h2>

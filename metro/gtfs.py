@@ -9,6 +9,10 @@ look like a complete message; also verify transport framing before commit.
 
 
 MAX_RECORD = 4096
+MAX_VEHICLES = 2048
+ROUTES = ("1", "2", "3", "4", "5", "6", "6X", "7", "7X", "A", "B", "C", "D",
+          "E", "F", "FX", "G", "H", "J", "L", "M", "N", "Q", "R", "W", "Z",
+          "FS", "GS", "SI")
 
 
 class _Invalid(ValueError):
@@ -83,7 +87,10 @@ class _Reader:
         if self.pos - self.start > 128:
             raise _Invalid('oversized identifier')
         try:
-            return str(self.buf[self.start:self.pos], 'utf-8')
+            # Decode through the existing view, without a bytearray copy.
+            # Arrival's prediction cursor already carries a slice in buf.
+            source = getattr(self, 'view', self.buf)
+            return str(source[self.start:self.pos], 'utf-8')
         except ValueError:
             raise _Invalid('invalid string')
 
@@ -208,11 +215,13 @@ class Decoder:
     and only for an exact route/trip/date match. Reordered or absent updates
     leave first unknown; no lookahead or unbounded trip table.
     """
-    def __init__(self, emit, buf=None):
+    def __init__(self, emit, buf=None, batch=None):
         self.emit = emit
+        self.batch = batch
         self.reader = _Reader(buf)
         self.timestamp = 0
         self.previous = None
+        self.departures = None
         self.error = None
         self.key = self.shift = self.value = 0
         self.size = self.used = 0
@@ -260,11 +269,15 @@ class Decoder:
             elif self.key & 7 == 0:
                 self.key = 0
             else:
-                if self.key in (10, 18) and value > len(self.reader.buf):
-                    raise _Invalid('oversized feed record')
+                if self.key in (10, 18):
+                    self._reserve(value)
                 self.size = value
                 if not value:
                     self._complete()
+
+    def _reserve(self, size):
+        if size > len(self.reader.buf):
+            raise _Invalid('oversized feed record')
 
     def _complete(self):
         key, size = self.key, self.size
@@ -275,14 +288,20 @@ class Decoder:
             if self.timestamp:
                 raise _Invalid('duplicate header')
             self.timestamp = r.header(size)
+            if self.batch is not None:
+                self.batch.header = self.timestamp
         elif key == 18:
             previous = self.previous
             self.previous, vehicle = r.entity(size)
             if vehicle:
                 trip, stop, status, timestamp, sequence = vehicle
-                first = previous[1] if previous and previous[0] == trip else 0
-                self.emit(trip[0], stop, status, trip[1], trip[2], timestamp,
-                          sequence, first)
+                paired = previous and previous[0] == trip
+                offset = self.emit(trip[0], stop, status, trip[1], trip[2], timestamp,
+                                   sequence, previous[1] if paired else 0)
+                if self.departures is not None and paired and trip[2] and offset is not None:
+                    self.departures.position(offset, stop, sequence, timestamp)
+            if self.departures is not None and self.previous:
+                self.departures.observe(r, size, self.previous[0])
 
     def finish(self):
         if self.error:

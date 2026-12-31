@@ -8,8 +8,7 @@ socket buffer, and never write through a pointer into the input.
 """
 import micropython
 
-from .core import ROUTES, MAX_VEHICLES
-from .gtfs import Decoder, MAX_RECORD
+from .gtfs import Decoder, MAX_RECORD, MAX_VEHICLES, ROUTES
 
 # Two bytes per service in the same order as Batch.emit.
 _CODES = b"".join((s + "\x00" if len(s) == 1 else s).encode() for s in ROUTES)
@@ -141,6 +140,7 @@ def _scan(d, pos: int, size: int) -> int:
     rows = d.batch.atlas.rows
     out = ptr8(d.packed)
     capacity = int(len(d.packed))
+    positions = ptr16(d.positions)
     # Keep the boxed Unix time. Reboxing an RV32 int per trip allocates.
     stamp = d.timestamp
     safe = pos
@@ -222,6 +222,9 @@ def _scan(d, pos: int, size: int) -> int:
             if future and data[p+1] == 1 and status == 2:
                 flags = 255
                 withheld += 1
+            # _route validated the paired descriptor before the exact byte
+            # comparison. Keep its offset only until this window is drained.
+            positions[written // 3] = trip
             out[written] = key & 255
             out[written+1] = key >> 8
             out[written+2] = flags
@@ -241,11 +244,11 @@ def _scan(d, pos: int, size: int) -> int:
 class Projector(Decoder):
     """Use the same 4096-byte window for native pairs and portable fallback."""
     def __init__(self, batch, buf=None):
-        super().__init__(batch.emit, buf)
-        self.batch = batch
+        super().__init__(batch.emit, buf, batch)
         # Bound the output per window, not per feed. A full buffer also
         # triggers fallback before the next uncommitted pair.
         self.packed = bytearray(192)
+        self.positions = bytearray(2 * (len(self.packed) // 3))
         self.held = 0
         self.portable = batch.details is not None
 
@@ -276,7 +279,20 @@ class Projector(Decoder):
             batch.projected += self.written // 3
             if batch.projected > MAX_VEHICLES:
                 raise ValueError("vehicle limit")
-            batch.entries.extend(self.packed[:self.written])
+            if batch.tags is not None:
+                for i in range(self.written // 3):
+                    if batch.compact and self.packed[3*i+2] == 255:
+                        continue
+                    pos = self.positions[2*i] | (self.positions[2*i+1] << 8)
+                    # trip_id, start_time, start_date are length-delimited.
+                    end = pos + 2 + b[pos+1]
+                    day = end + 2 + b[end+1]
+                    batch.tag(self.packed[3*i+2], self.packed[3*i], b[pos+2:end],
+                              b[day+2:day+2+b[day+1]])
+                    if batch.compact:
+                        batch.entries.extend(self.packed[3*i:3*i+3])
+            if not batch.compact:
+                batch.entries.extend(self.packed[:self.written])
             batch.count = batch.projected
             batch.future += self.withheld
         return result

@@ -1,7 +1,9 @@
 """HTTPS fetches with verified peers, bounded input and atomic feed replacement."""
 import asyncio
+from errno import ENOMEM
 import gc
 import ssl
+import sys
 import time
 
 from .core import FEEDS
@@ -13,6 +15,7 @@ _projector = None
 HOST = "api-endpoint.mta.info"
 BASE = "/Dataservice/mtagtfsfeeds/nyct-v2%2Fgtfs"
 _LIMIT = 2097152
+_MAX_SWEEPS = 8  # bound TLS lifetime, not the request rate
 _EPOCH = 946684800 if time.gmtime(0)[0] == 2000 else 0
 
 
@@ -133,6 +136,7 @@ class _Link:
         self.reader = self.writer = None
         self.opens = self.gets = 0
         self.last = FEEDS[-1]
+        self.retire = True
 
     async def close(self):
         writer = self.writer
@@ -154,13 +158,20 @@ async def release_for_strip(board):
         await board.idle_link.close()
 
 
-def _decoder(stage, record, arrival=False):
+def _decoder(stage, record, arrival=False, watch=None):
     if arrival:
         from .arrival import Decoder as Predictions
-        return Predictions(stage, record)
-    if _projector is not None and stage.details is None:
+        # Compact predictions do not depend on the optional native decoder.
+        compact = sys.platform == "esp32" or _projector is not None
+        decoder = Predictions(stage, record, compact and stage.details is None)
+    elif _projector is not None and stage.details is None and watch is None:
         return _projector(stage, record)
-    return Decoder(stage.emit, record)
+    else:
+        decoder = Decoder(stage.emit, record, stage)
+    if watch is not None:
+        from .leave import Departures
+        decoder.departures = stage.departures = Departures(watch)
+    return decoder
 
 
 async def fetch(board, name, context, host=HOST, buffers=None, link=None):
@@ -192,7 +203,7 @@ async def fetch(board, name, context, host=HOST, buffers=None, link=None):
         # in that case. A GET already sent may finish its bounded response.
         if not cfg["power"] or (alerts and cfg["disruptions"] != "On"):
             return
-        policy = "close" if single or name == link.last else "keep-alive"
+        policy = "close" if single or (link.retire and name == link.last) else "keep-alive"
         writer.write(("GET " + path + " HTTP/1.1\r\nHost: " + host +
                       "\r\nAccept-Encoding: identity\r\nConnection: " + policy + "\r\n\r\n").encode())
         link.gets += 1
@@ -209,8 +220,10 @@ async def fetch(board, name, context, host=HOST, buffers=None, link=None):
             board.alerts = decoder.affected
             board.errors.pop(name, None)
         else:
-            stage = board.stage()
-            decoder = _decoder(stage, record, cfg["motion"] == "Arrival")
+            stage = board.stage(name)
+            watch = board.control.watch
+            decoder = _decoder(stage, record, cfg["motion"] == "Arrival",
+                               watch if watch and name == watch[0] else None)
             stamp = await response(reader, decoder, scratch, link)
             board.commit(name, stage, stamp, unix())
         # A timeout, cancellation, invalid body or failed commit must discard
@@ -224,18 +237,30 @@ async def fetch(board, name, context, host=HOST, buffers=None, link=None):
             await link.close()
 
 
-async def poll(board, context, host=HOST, online=None, once=False):
+def buffers(chunk=2048):
+    # Reserve contiguous blocks once before the C3 heap fragments.
+    return bytearray(MAX_RECORD), memoryview(bytearray(chunk))
+
+
+async def poll(board, context, host=HOST, online=None, once=False, scratch=None):
     """Space GETs globally. Count successful downloads toward the interval."""
     board.live = True
-    # One request at a time. Reserve contiguous blocks once, before TLS and
-    # the live snapshots fragment the C3 heap. Never reuse parser state.
     gc.collect()
-    buffers = (bytearray(MAX_RECORD), memoryview(bytearray(2048)))
+    if scratch is None:
+        scratch = buffers()
     interval = {"Fast": 1250, "Standard": 2500, "Slow": 5000}
     last_alert = None
-    while True:
-        link = _Link()
-        try:
+    # A new handshake needs a large contiguous native block on the C3.
+    # Keep a healthy stream across polls, but periodically renew it. Never
+    # change the request spacing or carry an unconsumed response forward.
+    link = _Link()
+    sweeps = 0
+    try:
+        while True:
+            sweeps += 1
+            link.opens = link.gets = 0
+            link.last = FEEDS[-1]
+            link.retire = once or sweeps >= _MAX_SWEEPS
             # Never start a second connection or a concurrent poller for alerts.
             # The optional snapshot gets a normal, rate-limited slot.
             for name in FEEDS + ("alerts",):
@@ -260,15 +285,22 @@ async def poll(board, context, host=HOST, online=None, once=False):
                     last_alert = _ms()
                 if board.release_tls:
                     await link.close()
-                if link.writer is None:
-                    gc.collect()  # leave room for a new TLS handshake
+                if link.writer is None or (board.control.values["motion"] == "Pulse" and name in board.feeds):
+                    # Reclaim the last staging buffer before either a TLS
+                    # handshake or a fresh set of packed run identifiers.
+                    gc.collect()
                 spent = 0
                 try:
-                    request = fetch(board, name, context, host, buffers, link=link)
+                    request = fetch(board, name, context, host, scratch, link=link)
                     spent = await asyncio.wait_for(request, 18) or 0
                 except Exception as exc:
                     # Do not store exception objects: they can retain a TLS socket.
-                    board.errors[name] = type(exc).__name__
+                    # mbedTLS allocation failure is reported as OSError
+                    # ENOMEM, unlike a failed Python heap allocation.
+                    if isinstance(exc, OSError) and exc.args and exc.args[0] == ENOMEM:
+                        board.errors[name] = "MemoryError"
+                    else:
+                        board.errors[name] = type(exc).__name__
                 # After errors, wait the whole interval. Never burst to catch up.
                 remaining = interval[board.control.values["cadence"]] - spent
                 if board.release_tls:
@@ -279,7 +311,11 @@ async def poll(board, context, host=HOST, online=None, once=False):
                 finally:
                     board.idle_link = None
             board.last_sweep = (link.opens, link.gets)
-        finally:
-            await link.close()
-        if once:
-            return
+            if once:
+                return
+            if link.retire:
+                # Also close if the scheduled last GET was skipped.
+                await link.close()
+                sweeps = 0
+    finally:
+        await link.close()

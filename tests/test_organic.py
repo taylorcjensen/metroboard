@@ -35,6 +35,29 @@ class PulseRates(unittest.TestCase):
             self.assertEqual(getattr(self.r, attr), getattr(self.native, attr), attr)
         return bytes(self.r.frame)
 
+    def test_pulse_carries_subticks_across_frames_and_refreshes(self):
+        self.step(0, 'Pulse')
+        for _ in range(127):
+            self.update(self.batch)
+            self.step(47)
+        self.assertEqual(self.step(31), self.peak)
+        self.assertEqual(list(self.r.phase), [0] * 16)  # exactly one 6 s pulse
+        self.assertFalse(any(self.r.fraction))
+        self.assertEqual(self.step(3000), bytes(len(self.peak)))
+        self.assertEqual(self.step(3000), self.peak)
+
+    def test_pulse_early_stop_and_shape_change_finish_the_dip(self):
+        self.step(0, 'Pulse')
+        falling = self.step(250)
+        self.assertLess(falling[0], self.peak[0])
+        self.assertEqual(self.step(0, 'Organic'), falling)
+        self.assertEqual(self.step(0, 'Pulse'), falling)
+        self.update([(i, '1', False) for i in range(16)])
+        self.assertEqual(self.step(0), falling)  # no early snap back to peak
+        self.assertEqual(self.step(2750), bytes(len(self.peak)))
+        self.assertEqual(self.step(3000), self.peak)
+        self.assertEqual(self.step(3000), self.peak)
+
     def test_batch_drifts_despite_refresh_and_frame_jitter(self):
         for dt in (31, 173, 890, 1, 73, 1232):
             self.update(self.batch[::-1])

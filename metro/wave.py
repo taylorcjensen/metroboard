@@ -34,20 +34,27 @@ class Network:
             if walks[i] >= n or walks[i+1] >= n or not walks[i+2]:
                 raise ValueError("bad transfer")
 
-    def arrivals(self, origin):
+    def arrivals(self, origin, local_line=None):
         # Round-based profile: staying aboard a trip can only go forward.
         # Reaching a platform doesn't make it a boarding point on another trip.
         # Only the origin and the destinations of explicit walks can do that.
         rides, walks = self.rides, self.walks
         n = len(self.primary)
+        # SI has through locals in both directions. A shorter SI pattern
+        # can be an express shortcut, or a redundant local short turn.
+        local_stops = sum(h == local_line for h in self.primary) if local_line is not None else 0
         arrive, board = _times(n), _times(n)
         hue = bytearray(self.primary)
         arrive[origin] = board[origin] = 0
         for _ in range(n):
             i = 0
             while i < len(rides):
-                end = i + 2 + rides[i]
+                length = rides[i]
+                end = i + 2 + length
                 line = rides[i + 1]
+                if line == local_line and length < local_stops:
+                    i = end
+                    continue
                 i += 2
                 clock = _INF
                 while i < end:
@@ -77,7 +84,9 @@ class Network:
 class Wave:
     def __init__(self, atlas, origin):
         self.origin = origin
-        times, colors = atlas.network.arrivals(atlas.find(origin))
+        # Only the wave uses all-stop SI service. Journey keeps express rides.
+        from .lights import PALETTE
+        times, colors = atlas.network.arrivals(atlas.find(origin), PALETTE["SI"])
         self.at = _times(atlas.size)
         self.hue = bytearray(atlas.size)
         # A bulb is a display resource, never an interchange. A second

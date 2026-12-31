@@ -13,8 +13,8 @@ import tempfile
 
 from tools.local_atlas import DEFAULT, ROOT, load
 
-MODULES = ("__init__", "arrival", "atlas", "broker", "core", "degrees", "disruptions",
-           "fetch", "gtfs", "heatmap", "journey", "lights", "panel", "quiet",
+MODULES = ("__init__", "arrival", "art", "atlas", "broker", "city", "core", "degrees", "disruptions",
+           "fetch", "gtfs", "heatmap", "journey", "leave", "lights", "panel", "portable", "quiet",
            "runtime", "spotlight", "wave")
 NATIVE = ("c3", "c3_gtfs")
 # Amazon Root CA 1. Verify the chain, date and hostname on each TLS connection.
@@ -41,7 +41,7 @@ def compile_files(cross):
             source = "metro/" + module + ".py"
             dest = Path(tmp) / (module + ".mpy")
             target = ["-march=rv32imc"] if module in NATIVE else []
-            subprocess.run([cross, *target, "-msmall-int-bits=31", "-s", source,
+            subprocess.run([cross, *target, "-O3", "-msmall-int-bits=31", "-s", source,
                             "-o", dest, ROOT / source], check=True)
             module_data = dest.read_bytes()
             header = b"M\x06\x2f\x1f" if target else b"M\x06\x00\x1f"

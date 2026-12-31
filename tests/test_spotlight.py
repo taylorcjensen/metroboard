@@ -1,11 +1,11 @@
-"""Exercise service selection through both projections and the panel LUT."""
+"""Exercise service selection through both projections and the panel output."""
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
 from metro import lights, spotlight
 from metro.core import Board, ROUTES
-from metro.panel import BUDGET, CHANNEL, DIM_FLOOR, INDICATORS, PIXELS, Panel
+from metro.panel import INDICATORS, PIXELS, Panel
 from test_c3 import kernels
 
 
@@ -39,14 +39,14 @@ class Spotlight(TestCase):
                 board.control.change('brightness', 255)
                 board.control.change('color', 'Warm white')
                 board.draw(0, 100)
-                normal = bytes(board.draw(300, 100))
+                normal = bytes(board.draw(1200, 100))
                 self.assertEqual(normal[:9], bytes(3) + bytes(lights._WARM) + bytes(3))
-                t = 300
+                t = 1200
                 previous = normal
                 for focus in ROUTES:
                     select(board, focus)
                     self.assertEqual(board.draw(t, 100), previous)
-                    t += 300
+                    t += 1200
                     previous = bytes(board.draw(t, 100))
                     for i, route in enumerate(ROUTES):
                         rgb = lights._COLORS[lights.PALETTE[route]] if route == focus else spotlight.DIM_WARM
@@ -54,7 +54,7 @@ class Spotlight(TestCase):
                     self.assertEqual(previous[-3:], bytes(3))
                 select(board, 'Off')
                 self.assertEqual(board.draw(t, 100), previous)
-                self.assertEqual(board.draw(t + 300, 100), normal)
+                self.assertEqual(board.draw(t + 1200, 100), normal)
 
     def test_shared_turns_motion_and_panel(self):
         rows = [(0, '3', 'N', 1), (0, '1', 'N', 2), (1, '2', 'N', 2), (2, '3', 'N', 1)]
@@ -69,18 +69,21 @@ class Spotlight(TestCase):
                     strip = SimpleNamespace(buf=bytearray((PIXELS + INDICATORS) * 3), write=lambda: None)
                     panel = Panel(strip, [None] * 5)
                     samples = []
-                    for t in (0, 300, 1600, 2700, 3100, 4100, 5900):
-                        frame = board.draw(t, 100, DIM_FLOOR)
+                    times = ((4200, 7200, 8200, 10700, 15200) if motion == 'Pulse'
+                             else (2500, 3600, 4000, 5000, 6800))
+                    for t in (0, 1200, *times):
+                        frame = board.draw(t, 100)
                         panel.show(frame, board.control.values, t)
                         pwm = bytes(strip.buf[:PIXELS*3])
-                        self.assertLessEqual(max(pwm), CHANNEL)
-                        self.assertLessEqual(sum(pwm), BUDGET)
+                        self.assertLessEqual(max(pwm[::3]), 56)
+                        self.assertLessEqual(max(pwm[1::3]), 61)
+                        self.assertLessEqual(max(pwm[2::3]), 59)
                         samples.append(pwm)
                     if kernel:
                         self.assertEqual(samples, reference)
                     reference = samples
                     _, peak, solo_dip, blend, other, shared_dip, repeat = samples
-                    # Strip bytes are GRB. Color survives the full-panel power cap.
+                    # Strip bytes are GRB. Spotlight retains its dim warm background.
                     green, red, blue = peak[-3:]
                     self.assertGreater(red, green)
                     self.assertGreater(green, blue)
@@ -93,5 +96,5 @@ class Spotlight(TestCase):
                     self.assertEqual(solo_dip[4] < peak[4], motion == 'Pulse')
                     self.assertEqual(shared_dip[1] < other[1], motion == 'Pulse')
                     board.control.change('brightness', 1)
-                    panel.show(board.draw(6000, 100, DIM_FLOOR), board.control.values, 6000)
-                    self.assertGreater(strip.buf[10], 0)
+                    panel.show(board.draw(t + 100, 100), board.control.values, t + 100)
+                    self.assertFalse(any(strip.buf))  # no artificial minimum

@@ -204,7 +204,7 @@ class Decoder:
 
 
 def overlay(frame, affected, ms, quiet=False):
-    """Write full-scale RGB before the panel's global dimmer/current limit."""
+    """Write full-scale RGB before the panel applies brightness."""
     level = 192 if quiet else 128 + (_WAVE[(ms >> 4) & 255] >> 1)
     for i, hit in enumerate(affected):
         if hit:
