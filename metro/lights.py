@@ -33,7 +33,9 @@ FRESH = 0x8000
 _LIVE_OUT = 0x4000
 _LIVE_IN = 0x8000
 # Base ticks: one hold/pulse followed by a full-brightness blend.
-# Pulse advances 2 ticks per 5 ms (6 s solo, 5 s + 2 s shared). Scaling
+# Pulse advances 2 ticks per 5 ms. A mixed stop/move pair uses one
+# turn: _TURN - _PERIOD at peak and a full solo pulse. Append the
+# _TURN - _DIP blend only if the next color is different. Scaling
 # time instead of these spans keeps 22 turns in the 16-bit phase clock.
 _TURN = 2800
 _DIP = 2000
@@ -65,7 +67,7 @@ class Renderer:
     def __init__(self, xy, paths):
         self.xy = xy
         self.paths = paths
-        n = len(xy) // 2
+        self.size = n = len(xy) // 2  # fixed bound for the native pixel loop
         self.frame = bytearray(3 * n)
         self.train = bytearray(3 * n)  # full intensity, independent of effect and dimmer
         self.source = bytearray(3 * n)
@@ -86,6 +88,7 @@ class Renderer:
         self.scene = self.alerts = self.quiet = self.countdown = None
         self.dark = True
         self.style = None
+        self.pulse = False  # last turn layout, even if a feed invalidated style
 
     def track(self, enabled):
         # Only the feed projection needs run clocks. Shared turns keep
@@ -131,17 +134,20 @@ class Renderer:
         rate_mode = 3 if motion == 'Pulse' else 1 if motion == 'Organic' else 0
         if motion == 'Arrival' and isinstance(self.speeds, bytearray) and len(self.speeds) == len(self.phase):
             rate_mode = 2
-        changed = self.style is None or white != self.style[0] or solid != self.style[1]
+        pulse = rate_mode == 3
+        changed = (self.style is None or white != self.style[0] or solid != self.style[1]
+                   or pulse != self.pulse)
         if self.masks is not None:
             if changed:
-                _c3.index(self, _HOLDS, _WHITE_BIT if white else 0, int(solid), _ENTER)
+                _c3.index(self, _HOLDS, _WHITE_BIT if white else 0, solid, _ENTER, pulse)
                 self.style = (white, solid)
             flags = (rate_mode << 1) | int(self.in_effect)
             _c3.trains(self, _RGB, _TRAIN_CURVES, _EASE, _TIMING, dt, flags)
             self.frame[:] = self.train
-            return
-        from .portable import trains
-        trains(self, dt, white, solid, rate_mode, changed)
+        else:
+            from .portable import trains
+            trains(self, dt, white, solid, rate_mode, changed)
+        self.pulse = pulse
 
     def blank(self):
         if not self.dark:

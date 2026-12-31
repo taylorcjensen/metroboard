@@ -67,16 +67,20 @@ class LightsTest(unittest.TestCase):
         self.assertEqual(self.pixel(24950), blue)
         self.assertLess(self.pixel(38700)[2], blue[2])
 
-    def test_same_hue_gets_both_turns_including_white(self):
+    def test_same_hue_holds_for_one_second_then_pulses_for_six_including_white(self):
         for color in ('Line colors', 'Warm white'):
             self.setUp()
             self.renderer.update([(0, '6X', True), (0, '4', False), (0, '5', False)])
             self.pixel(0, color=color)
             high = self.pixel(1200)
-            self.assertEqual(high, self.pixel(1600))
+            self.assertEqual(high, self.pixel(2200))
+            self.assertLess(sum(self.pixel(2300)), sum(high))
+            self.assertEqual(self.pixel(5200), (0, 0, 0))
+            self.assertLess(sum(self.pixel(8100)), sum(high))
             self.assertEqual(high, self.pixel(8200))
-            self.assertLess(sum(self.pixel(10700)), sum(high))
-            self.assertEqual(high, self.pixel(13200))
+            self.assertEqual(high, self.pixel(9200))
+            self.assertEqual(self.pixel(12200), (0, 0, 0))
+            self.assertEqual(high, self.pixel(15200))
             self.pixel(15200, motion='Solid')
             self.assertEqual(high, self.pixel(19000))
 

@@ -85,6 +85,46 @@ class Handoff(unittest.TestCase):
                 self.assertEqual(b.draw(8400 + 1800, 100), before)
                 self.assertFalse(any(b.draw(8400 + 3000, 100)))
 
+    def test_join_at_peak_skips_the_redundant_fade_and_survives_refresh(self):
+        parked = ('stopped', '111N', 1)
+        moving = ('moving', '112N', 2)  # same LED
+        for kernel in (None, kernels()):
+            with patch.object(lights, '_c3', kernel):
+                b = Board(atlas())
+                snapshot(b, parked)
+                b.draw(0, 100)
+                self.assertEqual(b.draw(1200, 100)[0], 255)
+                snapshot(b, parked, moving)
+                start = 5173  # do not charge time before this observation
+                def red(dt):
+                    return b.draw(start + dt, 100)[0]
+                self.assertEqual(red(0), 255)
+                self.assertEqual(red(1000), 255)
+                self.assertLess(red(1100), 255)
+                snapshot(b, moving, parked)
+                self.assertEqual(red(4000), 0)
+                self.assertEqual(red(7000), 255)
+                self.assertEqual(red(8000), 255)
+                self.assertEqual(red(11000), 0)
+
+    def test_same_led_departure_matches_solo_from_the_first_frame(self):
+        for kernel in (None, kernels()):
+            with patch.object(lights, '_c3', kernel):
+                b = Board(atlas())
+                snapshot(b, ('train', '111N', 1))
+                b.draw(0, 100)
+                b.draw(1200, 100)
+                ref = ('reference', 'XYZN', 2)
+                snapshot(b, ('train', '111N', 1), ref)
+                b.draw(3000, 100)
+                snapshot(b, ('train', '111N', 2), ref)
+                for dt in (0, 82, 328, 600, 1200, 3000, 6000):
+                    frame = b.draw(4200 + dt, 100)
+                    self.assertEqual(frame[0], frame[6], dt)
+                    self.assertEqual(b.renderer.fade[0], 0)
+                    if dt == 82:
+                        self.assertLess(frame[0], 255)
+
     def test_distinct_runs_reappear_after_sharing_an_led(self):
         for kernel in (None, kernels()):
             with patch.object(lights, '_c3', kernel):

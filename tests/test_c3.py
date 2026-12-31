@@ -173,6 +173,27 @@ class FastPath(unittest.TestCase):
             b.refresh(161)
             self.assertFalse(any(b.renderer.wanted))
 
+    def test_paired_hues_blend_only_to_a_different_color(self):
+        cfg = dict(power=True, motion="Pulse", color="Line colors", brightness=255,
+                   home=0, effect="Normal (Trains)")
+        red, blue = bytes((255, 0, 0)), bytes((0, 0, 255))
+        for kernel in (None, kernels()):
+            with patch.object(lights, "_c3", kernel):
+                r = lights.Renderer(bytes(2), [])
+                r.update([(0, "3", False), (0, "2", True), (0, "A", True), (0, "C", False)])
+                def pixel(t):
+                    return bytes(r.draw(t, cfg, t))
+                pixel(0)
+                self.assertEqual(pixel(2200), red)
+                self.assertEqual(pixel(5200), bytes(3))
+                self.assertEqual(pixel(8200), red)
+                self.assertTrue(all(0 < c < 255 for c in pixel(9200)[::2]))
+                self.assertEqual(pixel(10200), blue)
+                self.assertEqual(pixel(14200), bytes(3))
+                self.assertEqual(pixel(17200), blue)
+                self.assertTrue(all(0 < c < 255 for c in pixel(18200)[::2]))
+                self.assertEqual(pixel(19200), red)
+
     def test_maximum_cycle_and_retarget(self):
         fast = kernels()
         settings = dict(power=True, motion="Pulse", color="Line colors", brightness=255,
@@ -186,9 +207,9 @@ class FastPath(unittest.TestCase):
                       [(0, "A", 1), (0, "D", 0), (0, "D", 1)], []):
             plain.update(state)
             native.update(state)
-            # Visit the last turn of the longest possible Pulse cycle.
+            # All 11 paired hues: hold, pulse and blend before wrapping.
             start = now
-            cycle = 22 * 7000
+            cycle = 11 * 9000
             for t in (0, 100, 1200, 1300, 2700, 3100, 1200 + cycle - 5, 1200 + cycle):
                 now = start + t
                 expected = plain.draw(now, settings, now)

@@ -36,14 +36,15 @@ def grb(frame, output, limits, brightness: int) -> int:
     return changed
 
 
-@micropython.viper
+# Clearing and reindexing happen only on a new snapshot or a settings
+# change. Keep them in bytecode: Viper functions occupy executable RAM
+# for the entire boot, competing with TLS, Wi-Fi and the strip driver.
 def clear(r):
-    dest = ptr32(r.wanted)
-    for i in range(int(len(r.wanted))):
+    dest, targets = r.wanted, r.targets
+    for i in range(len(dest)):
         dest[i] = 0
-    if r.targets:
-        targets = ptr16(r.targets)
-        for i in range(int(len(r.targets))):
+    if targets is not None:
+        for i in range(len(targets)):
             targets[i] = 0
 
 
@@ -103,24 +104,15 @@ def project(r, batch, codes, route: int, direction: int):
                     targets[led] = beat
 
 
-@micropython.viper
-def index(r, holds: int, white: int, solid: int, enter: int):
-    wanted = ptr32(r.wanted)
-    tracking = 0
-    if r.targets:
-        tracking = 1
-        origins = ptr16(r.origins)
-        targets = ptr16(r.targets)
-        clock = int(r.clock)
-        fraction = ptr8(r.fraction)
-    masks = ptr32(r.masks)
-    fades = ptr16(r.fade)
-    phases = ptr16(r.phase)
-    dipping = ptr8(r.dipping)
-    src = ptr8(r.source)
-    buf = ptr8(r.train)
-    for i in range(int(len(r.masks))):
-        new = int(wanted[i])
+def index(r, holds, white, solid, enter, pulse):
+    wanted, masks = r.wanted, r.masks
+    switch = pulse != r.pulse
+    clock = r.clock
+    origins, targets, fraction = r.origins, r.targets, r.fraction
+    fades, phases, dipping = r.fade, r.phase, r.dipping
+    src, buf = r.source, r.train
+    for i in range(len(masks)):
+        new = wanted[i]
         if solid:
             new = (new | (new >> 1)) & holds
         if white:
@@ -130,9 +122,9 @@ def index(r, holds: int, white: int, solid: int, enter: int):
             if new & (holds << 1):
                 pair |= white << 1
             new = pair
-        old = int(masks[i])
+        old = masks[i]
         prior = beat = swap = 0
-        if tracking:
+        if targets is not None:
             prior = origins[i]
             origins[i] = 0
             if new and not (new & (new - 1)):
@@ -143,9 +135,16 @@ def index(r, holds: int, white: int, solid: int, enter: int):
                         swap = 1
                 elif prior and prior != beat:
                     swap = 1
+        if switch and (new & (new >> 1) & holds):
+            swap = 1  # mixed turns change length on entry to or exit from Pulse
         if new == old and not swap:
             continue
         masks[i] = new
+        # Parked at peak: a same-hue join or departure needs no entry fade.
+        if pulse and (old & holds) and not (old & (old - 1)) and not fades[i] and not phases[i]:
+            if new == (old | (old << 1)) or (new == (old << 1) and beat == clock + 1):
+                fades[i] = enter + 1
+                continue
         # Compare zero/one/two turns per hue, ignoring motion-only flips.
         # Test both presence and duplicates: A/A/B -> A/B/B must retarget.
         present = (old | (old >> 1)) ^ (new | (new >> 1))
@@ -207,7 +206,8 @@ def trains(r, colors, curves, ease, timing, dt: int, flags: int):
     period = int(timing[2])
     fade_ms = int(timing[3])
     clock = int(r.clock)
-    for i in range(int(len(r.masks))):
+    moving_bits = 0x2AAAAAA
+    for i in range(int(r.size)):
         mask = int(masks[i])
         live = fades[i] & 0xc000
         fade = fades[i] & 0x3fff
@@ -216,16 +216,17 @@ def trains(r, colors, curves, ease, timing, dt: int, flags: int):
                 continue
             # A stopped single hue at peak already has its exact RGB in
             # train. Retargets enter with a fade, even on effect exit.
-            if not (mask & (mask - 1)) and not (mask & 0x2AAAAAA) and not phases[i] and not dipping[i]:
+            if not (mask & (mask - 1)) and not (mask & moving_bits) and not phases[i] and not dipping[i]:
                 continue
         elapsed = dt
         if fade > fade_ms:
             if not (live & 0x8000):
                 fraction[i] = 0
             elapsed = 0
-            fade = fade_ms
-            if resume:
+            if resume or fade > fade_ms + 1:
                 fade = 0
+            else:
+                fade = fade_ms
         step = elapsed - fade
         if live & 0x8000:
             step = elapsed
@@ -251,29 +252,36 @@ def trains(r, colors, curves, ease, timing, dt: int, flags: int):
             blend = 0
             tick = 0
             many = mask & (mask - 1)
-            boundary = 0
+            paired = 0
             if many:
-                count = 1
-                while many:
-                    count += 1
-                    many &= many - 1
-                tick = phase % span
-                if tick == 0 or tick + step >= span:
-                    boundary = 1
-                phase = (phase + step) % (count * span)
-                tick = phase % span
-                slot = phase // span
-                while slot:
+                # Fold each same-hue hold into the moving turn. Only a
+                # change to a different hue needs the extra blend time.
+                pairs = 0
+                if rate_mode == 3:
+                    pairs = mask & (mask << 1) & moving_bits
+                    bits ^= pairs >> 1
+                extra = 0
+                if bits & (bits - 1):
+                    extra = span - pulse
+                cycle = 0
+                left = bits
+                while left:
+                    cycle += span
+                    if left & -left & pairs:
+                        cycle += extra
+                    left &= left - 1
+                phase = (phase + step) % cycle
+                tick = phase
+                while bits:
+                    paired = bits & -bits & pairs
+                    width = span
+                    if paired:
+                        width += extra
+                    if tick < width:
+                        break
+                    tick -= width
                     bits &= bits - 1
-                    slot -= 1
-            # Skip empty groups of bits on the way to the next turn.
             turn = 0
-            if not (bits & 65535):
-                turn = 16
-            elif not (bits & 255):
-                turn = 8
-            if not ((bits >> turn) & 15):
-                turn += 4
             while not (bits & (1 << turn)):
                 turn += 1
             if (mask & (mask - 1)) == 0:
@@ -304,15 +312,21 @@ def trains(r, colors, curves, ease, timing, dt: int, flags: int):
                 elif phase > 200:
                     level -= wave[(phase - 200) * 256 // (period - 200)]
             else:
-                if boundary:
+                if tick <= step:
                     dipping[i] = (turn & 1) * shape
-                if tick < pulse:
+                duration = pulse
+                if paired:
+                    tick -= span - period
+                    if tick < 0:
+                        tick = 0
+                    duration = period
+                if tick < duration:
                     if dipping[i] == 2:
-                        level -= glide[tick * 256 // pulse]
+                        level -= glide[tick * 256 // duration]
                     elif dipping[i]:
-                        level -= wave[tick * 256 // pulse]
+                        level -= wave[tick * 256 // duration]
                 else:
-                    blend = smooth[(tick - pulse) * 255 // (span - pulse)]
+                    blend = smooth[(tick - duration) * 255 // (span - pulse)]
             a = (turn >> 1) * 3
             if blend:
                 bits &= bits - 1

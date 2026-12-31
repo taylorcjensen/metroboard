@@ -4,7 +4,7 @@ from .lights import (_COLORS, _DIP, _EASE, _ENTER, _FADE, _HOLDS, _PERIOD, _TURN
                      CYCLE, FRESH, _LIVE_IN, _LIVE_OUT)
 
 
-def _index(rdr, white, solid):
+def _index(rdr, white, solid, pulse):
     # Intern turn lists within this snapshot only. The low bit of each
     # turn is the motion flag; the remaining bits index the palette.
     cache = {0: b''}
@@ -31,9 +31,20 @@ def _index(rdr, white, solid):
             if old and len(new) == 1:
                 swap = (rdr.origins[i] and prior != rdr.origins[i] if new[0] & 1
                         else prior and prior != beat)
+        # The mixed schedule has a different length in Pulse. On mode
+        # changes, retarget only those LEDs instead of reinterpreting phase.
+        if pulse != rdr.pulse and mask & (mask >> 1) & _HOLDS:
+            swap = True
         if old == new and not swap:
             continue
         rdr.turns[i] = new
+        # Already parked at this hue: a second indication or an actual
+        # departure starts now. A train arriving mid-dip still needs a fade.
+        if (pulse and len(old) == 1 and not old[0] & 1 and not rdr.fade[i]
+                and not rdr.phase[i] and (mask == 3 << old[0] or
+                (mask == 2 << old[0] and beat == rdr.clock + 1))):
+            rdr.fade[i] = _ENTER + 1
+            continue
         # A stop on the same run leaves the in-flight dip intact.
         if not swap and len(old) == len(new) and all((a >> 1) == (b >> 1) for a, b in zip(old, new)):
             continue
@@ -62,7 +73,7 @@ def _index(rdr, white, solid):
 
 def trains(rdr, dt, white, solid, rate_mode, changed):
     if changed:
-        _index(rdr, white, solid)
+        _index(rdr, white, solid, rate_mode == 3)
     buf, src = rdr.train, rdr.source
     fades = rdr.fade
     shape = 2 if rate_mode == 3 else 1
@@ -75,10 +86,11 @@ def trains(rdr, dt, white, solid, rate_mode, changed):
         # New turns enter at peak; don't charge the previous frame's
         # elapsed time to an update first observed on this frame.
         elapsed = dt
-        if fade == _ENTER:
+        if fade >= _ENTER:
             if not live & _LIVE_IN:
                 rdr.fraction[i] = 0
-            fade, elapsed = (0 if rdr.in_effect else _FADE), 0
+            # _ENTER + 1 discards pre-update time without a peak-to-peak fade.
+            fade, elapsed = (0 if rdr.in_effect or fade > _ENTER else _FADE), 0
         step = elapsed if live & _LIVE_IN else max(0, elapsed - fade)
         if rate_mode == 3:
             # Slow only the phase clock, not the entry fade. Carry fifths
@@ -116,22 +128,46 @@ def trains(rdr, dt, white, solid, rate_mode, changed):
                 dip = _WAVE[max(0, phase - 200) * 256 // (_PERIOD - 200)]
             _put(buf, j, _COLORS[turn >> 1], 255 - dip)
         else:
-            # Sample motion only at a turn boundary, including skipped
-            # boundaries. Both ends of every color blend are peaks.
-            boundary = phase % _TURN == 0 or phase % _TURN + step >= _TURN
-            phase = (phase + step) % (_TURN * len(turns))
-            slot, tick = phase // _TURN, phase % _TURN
-            turn = turns[slot]
+            # Keep both indications but skip the blend from a hue to
+            # itself. One paired slot lasts 1 s steady + 6 s moving.
+            pairs = 0
+            if rate_mode == 3:
+                mask = rdr.wanted[i]
+                pairs = _WHITE_BIT if white else mask & (mask >> 1) & _HOLDS
+            paired = False
+            if pairs:
+                extra = _TURN - _DIP if len(turns) > 2 else 0
+                cycle = 0
+                for turn in turns:
+                    cycle += extra if pairs & (1 << turn) else _TURN
+                phase = (phase + step) % cycle
+                tick = phase
+                for slot, turn in enumerate(turns):
+                    if pairs & (1 << turn):
+                        continue  # folded into the matching moving turn
+                    paired = (pairs << 1) & (1 << turn)
+                    width = _TURN + extra if paired else _TURN
+                    if tick < width:
+                        break
+                    tick -= width
+            else:
+                phase = (phase + step) % (_TURN * len(turns))
+                slot, tick = phase // _TURN, phase % _TURN
+                turn = turns[slot]
             a = _COLORS[turn >> 1]
-            if boundary:
+            if tick <= step:  # started at or crossed this turn's boundary
                 rdr.dipping[i] = shape if turn & 1 else 0
-            if tick < _DIP:
+            duration = _DIP
+            if paired:
+                tick = max(0, tick - (_TURN - _PERIOD))
+                duration = _PERIOD
+            if tick < duration:
                 curve = _PULSE if rdr.dipping[i] == 2 else _WAVE
-                dip = curve[tick * 256 // _DIP] if rdr.dipping[i] else 0
+                dip = curve[tick * 256 // duration] if rdr.dipping[i] else 0
                 _put(buf, j, a, 255 - dip)
             else:
                 b = _COLORS[turns[(slot + 1) % len(turns)] >> 1]
-                _blend(buf, j, a, b, _EASE[(tick - _DIP) * 255 // (_TURN - _DIP)])
+                _blend(buf, j, a, b, _EASE[(tick - duration) * 255 // (_TURN - _DIP)])
         rdr.phase[i] = phase
         if fade:
             fade = max(0, fade - elapsed)

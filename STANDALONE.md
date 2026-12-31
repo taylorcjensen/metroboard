@@ -83,7 +83,9 @@ A prediction can be available before a train starts. If its position is missing,
 
 When a train changes position, the old LED fades out and the new LED fades in over 1.2 seconds. In **Pulse**, both LEDs follow the same pulse during this change. For example, if the train moves at the bottom of a pulse, the new LED does not jump to full brightness. The board matches the trip ID, service date, route and direction in consecutive current snapshots of the same feed. If it cannot identify the trip, it starts a new pulse.
 
-In **Pulse**, a shared LED holds or pulses each indication for 5 seconds. It then blends into the next color over 2 seconds at peak brightness. A shared LED can show only one indication at a time. Each moving train keeps its own pulse timing for when it returns to a separate LED. In **Organic**, **Arrival** and **Solid**, each indication lasts 2 seconds before a 0.8-second blend. The simulator lists individual trips even when the LED cannot distinguish them.
+In **Pulse**, when stopped and moving trains share an LED and a color, the LED holds that color for 1 second and then pulses for 6 seconds. This also applies to **Warm white**. When a train departs from a steady LED of the same color, its pulse starts immediately.
+
+If the LED shows several colors, it blends from one color to the next over 2 seconds at peak brightness. A color with only stopped or only moving trains holds or pulses for 5 seconds before the blend. Each moving train keeps its own pulse timing for when it returns to a separate LED. In **Organic**, **Arrival** and **Solid**, each indication lasts 2 seconds before a 0.8-second blend. The simulator lists individual trips even when the LED cannot distinguish them.
 
 ### Map effects
 

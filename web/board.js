@@ -299,7 +299,7 @@ function showLevel() {
 const stations = [];
 const labels = new Map();
 const motionHints = {
-  Pulse: 'One pulse every 6 seconds. Shared lights change colors every 7 seconds.',
+  Pulse: 'One pulse every 6 seconds. When stopped and moving trains share a color on one light, it holds for 1 second before each pulse.',
   Organic: 'Each moving light has its own rhythm. Shared stops keep their turns.',
   Arrival: 'Pulses quicken in the last two minutes before a predicted arrival. Without an estimate, the cycle is 2.4 seconds.',
   Quiet: 'Gentle position fades. Shared colors blend and stay still.',
