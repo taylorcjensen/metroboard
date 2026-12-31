@@ -95,15 +95,15 @@ class Playback(unittest.TestCase):
                 b.draw(1300, NOW)
                 self.assertIsNone(b.renderer.quiet)
                 trains = bytes(lights._WARM) + bytes(3)
-                self.assertEqual(b.draw(1600, NOW)[:6], trains)
+                self.assertEqual(b.draw(2500, NOW)[:6], trains)
                 c.change("effect", "Heatmap")
-                heat = bytes(b.draw(1700, NOW))
+                heat = bytes(b.draw(2600, NOW))
                 self.assertTrue(any(heat[3:6]))  # counts both, despite route filter
                 c.change("effect", NORMAL)
-                self.assertEqual(b.draw(1800, NOW)[:6], trains)
+                self.assertEqual(b.draw(2700, NOW)[:6], trains)
                 self.assertIsNone(b.heat.rgb)
                 c.change("effect", "Heatmap")
-                self.assertEqual(b.draw(1900, NOW), heat)
+                self.assertEqual(b.draw(2800, NOW), heat)
 
 
 def response(body):

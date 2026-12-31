@@ -37,21 +37,33 @@ def grb(frame, output, limits, brightness: int) -> int:
 
 
 @micropython.viper
-def clear(wanted):
-    dest = ptr32(wanted)
-    for i in range(int(len(wanted))):
+def clear(r):
+    dest = ptr32(r.wanted)
+    for i in range(int(len(r.wanted))):
         dest[i] = 0
+    if r.targets:
+        targets = ptr16(r.targets)
+        for i in range(int(len(r.targets))):
+            targets[i] = 0
 
 
 @micropython.viper
-def project(wanted, batch, codes, route: int, direction: int):
+def project(r, batch, codes, route: int, direction: int):
     # Batch.emit packs checked station keys and service IDs, not raw GTFS.
     # Check each variable offset again before using it as a pointer index.
-    dest = ptr32(wanted)
+    dest = ptr32(r.wanted)
+    tracking = 0
+    if r.targets and batch.beats:
+        tracking = int(len(batch.beats))
+        beats = ptr16(batch.beats)
+        targets = ptr16(r.targets)
+        origins = ptr16(r.origins)
+        first = int(r.first)
+        now = int(r.clock) + 1
     entries = ptr8(batch.entries)
     stations = ptr8(batch.atlas.rows)
     turns = ptr8(codes)
-    n = int(len(wanted))
+    n = int(len(r.wanted))
     end = int(len(batch.entries))
     limit = int(len(batch.atlas.rows))
     services = int(len(codes))
@@ -76,11 +88,31 @@ def project(wanted, batch, codes, route: int, direction: int):
             if (flags & 3) != 1:
                 bit += 1
             dest[led] = int(dest[led]) | (1 << bit)
+            row = off // 3 - 1
+            if row < tracking:
+                beat = beats[row]
+                if (flags & 3) != 1 and (not beat or beat == 0x4000):
+                    if beat:
+                        beats[row] = beat = now
+                    else:
+                        beats[row] = first
+                        beat = first | 0x8000
+                prev = origins[led]
+                chosen = targets[led]
+                if beat and (not chosen or beat == prev or (chosen != prev and beat < chosen)):
+                    targets[led] = beat
 
 
 @micropython.viper
 def index(r, holds: int, white: int, solid: int, enter: int):
     wanted = ptr32(r.wanted)
+    tracking = 0
+    if r.targets:
+        tracking = 1
+        origins = ptr16(r.origins)
+        targets = ptr16(r.targets)
+        clock = int(r.clock)
+        fraction = ptr8(r.fraction)
     masks = ptr32(r.masks)
     fades = ptr16(r.fade)
     phases = ptr16(r.phase)
@@ -99,22 +131,53 @@ def index(r, holds: int, white: int, solid: int, enter: int):
                 pair |= white << 1
             new = pair
         old = int(masks[i])
-        if new == old:
+        prior = beat = swap = 0
+        if tracking:
+            prior = origins[i]
+            origins[i] = 0
+            if new and not (new & (new - 1)):
+                beat = targets[i]
+                if new & (holds << 1):
+                    origins[i] = beat & 0x7fff
+                    if old and origins[i] and prior != origins[i]:
+                        swap = 1
+                elif prior and prior != beat:
+                    swap = 1
+        if new == old and not swap:
             continue
         masks[i] = new
         # Compare zero/one/two turns per hue, ignoring motion-only flips.
         # Test both presence and duplicates: A/A/B -> A/B/B must retarget.
         present = (old | (old >> 1)) ^ (new | (new >> 1))
         double = (old & (old >> 1)) ^ (new & (new >> 1))
-        if ((present | double) & holds) == 0:
+        if not swap and ((present | double) & holds) == 0:
             continue
         j = i * 3
-        src[j] = buf[j]
-        src[j + 1] = buf[j + 1]
-        src[j + 2] = buf[j + 2]
-        fades[i] = enter
+        fade = enter
+        # As in portable._index, keep the outgoing pulse live unless
+        # another update interrupted an existing blend.
+        if prior and not fades[i] and dipping[i] == 2:
+            hue = 0
+            while old > 3:
+                old >>= 2
+                hue += 1
+            src[j] = hue
+            src[j + 1] = prior & 255
+            src[j + 2] = prior >> 8
+            fade |= 0x4000
+        else:
+            src[j] = buf[j]
+            src[j + 1] = buf[j + 1]
+            src[j + 2] = buf[j + 2]
         phases[i] = 0
         dipping[i] = 0
+        if beat and (not (beat & 0x8000) or r.in_effect):
+            scaled = (clock + 6001 - (beat & 0x7fff)) % 6000 * 2
+            phases[i] = scaled // 5
+            fraction[i] = scaled % 5
+            dipping[i] = 2
+            fade |= 0x8000
+        fades[i] = fade
 
 
 @micropython.viper
@@ -143,9 +206,11 @@ def trains(r, colors, curves, ease, timing, dt: int, flags: int):
     pulse = int(timing[1])
     period = int(timing[2])
     fade_ms = int(timing[3])
+    clock = int(r.clock)
     for i in range(int(len(r.masks))):
         mask = int(masks[i])
-        fade = fades[i]
+        live = fades[i] & 0xc000
+        fade = fades[i] & 0x3fff
         if not fade:
             if not mask:
                 continue
@@ -155,12 +220,15 @@ def trains(r, colors, curves, ease, timing, dt: int, flags: int):
                 continue
         elapsed = dt
         if fade > fade_ms:
-            fraction[i] = 0
+            if not (live & 0x8000):
+                fraction[i] = 0
             elapsed = 0
             fade = fade_ms
             if resume:
                 fade = 0
         step = elapsed - fade
+        if live & 0x8000:
+            step = elapsed
         if step < 0:
             step = 0
         if rate_mode == 3:
@@ -265,6 +333,15 @@ def trains(r, colors, curves, ease, timing, dt: int, flags: int):
             if fade < 0:
                 fade = 0
             w = smooth[fade * 255 // fade_ms]
+            if live & 0x4000:
+                a = src[j] * 3
+                age = (clock + 6001 - (src[j+1] | (src[j+2] << 8))) % 6000
+                level = 255 - glide[(age * 2 // 5) * 256 // period]
             for k in range(3):
-                buf[j + k] = (buf[j + k] * (255 - w) + src[j + k] * w + 127) // 255
+                old = src[j + k]
+                if live & 0x4000:
+                    old = (palette[a + k] * level + 127) // 255
+                buf[j + k] = (buf[j + k] * (255 - w) + old * w + 127) // 255
+        if fade:
+            fade |= live
         fades[i] = fade

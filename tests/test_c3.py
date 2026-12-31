@@ -106,10 +106,10 @@ class Output(unittest.TestCase):
                     self.assertEqual(strip.buf[1], round(frame[0] * cfg["brightness"] * 61 / 255**2))
                     return strip.buf[1]
                 output(0)
-                self.assertEqual(output(300), 61)
+                self.assertEqual(output(1200), 61)
                 self.assertEqual(strip.buf[3:3+3*len(high)], bytes(v for red, green, blue in high
                                                                   for v in (green, red, blue)))
-                descent = [output(t) for t in range(300, 3301, 10)]
+                descent = [output(t) for t in range(1200, 4201, 10)]
                 self.assertEqual(descent, sorted(descent, reverse=True))
                 self.assertEqual(set(descent), set(range(62)))
                 # Even after PWM rounding, leave both endpoints within 100 ms.
@@ -117,10 +117,10 @@ class Output(unittest.TestCase):
                 self.assertGreater(descent[-11], 0)
                 self.assertEqual(strip.buf[3:6], bytes((0, 61, 0)))
                 cfg["brightness"] = 128
-                self.assertEqual(output(3300), 0)
-                self.assertGreater(output(3400), 0)
-                self.assertLess(output(6200), 31)
-                self.assertEqual(output(6300), 31)
+                self.assertEqual(output(4200), 0)
+                self.assertGreater(output(4300), 0)
+                self.assertLess(output(7100), 31)
+                self.assertEqual(output(7200), 31)
 
     def test_first_pixel_follows_white_and_blackout(self):
         strip = SimpleNamespace(buf=bytearray((PIXELS + INDICATORS) * 3), write=lambda: None)
@@ -130,15 +130,15 @@ class Output(unittest.TestCase):
         with patch.object(lights, "_c3", kernels()):
             r = lights.Renderer(bytes(PIXELS * 2), [])
             r.update([(0, "6", False)])
-            for t in (0, 400):
+            for t in (0, 1200):
                 p.show(r.draw(t, cfg, t), cfg, t)
             self.assertGreater(strip.buf[0], strip.buf[1])
             cfg["color"] = "Warm white"
-            for t in (500, 900):
+            for t in (1300, 2500):
                 p.show(r.draw(t, cfg, t), cfg, t)
             self.assertGreater(strip.buf[1], strip.buf[0])
             cfg["power"] = False
-            p.show(r.blank(), cfg, 1000)
+            p.show(r.blank(), cfg, 2600)
             self.assertEqual(strip.buf[:3], bytes(3))
 
 
@@ -189,7 +189,7 @@ class FastPath(unittest.TestCase):
             # Visit the last turn of the longest possible Pulse cycle.
             start = now
             cycle = 22 * 7000
-            for t in (0, 100, 300, 1300, 2700, 3100, 300 + cycle - 5, 300 + cycle):
+            for t in (0, 100, 1200, 1300, 2700, 3100, 1200 + cycle - 5, 1200 + cycle):
                 now = start + t
                 expected = plain.draw(now, settings, now)
                 with patch.object(lights, "_c3", fast):

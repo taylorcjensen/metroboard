@@ -220,7 +220,7 @@ async def fetch(board, name, context, host=HOST, buffers=None, link=None):
             board.alerts = decoder.affected
             board.errors.pop(name, None)
         else:
-            stage = board.stage()
+            stage = board.stage(name)
             watch = board.control.watch
             decoder = _decoder(stage, record, cfg["motion"] == "Arrival",
                                watch if watch and name == watch[0] else None)
@@ -285,8 +285,10 @@ async def poll(board, context, host=HOST, online=None, once=False, scratch=None)
                     last_alert = _ms()
                 if board.release_tls:
                     await link.close()
-                if link.writer is None:
-                    gc.collect()  # leave room for a new TLS handshake
+                if link.writer is None or (board.control.values["motion"] == "Pulse" and name in board.feeds):
+                    # Reclaim the last staging buffer before either a TLS
+                    # handshake or a fresh set of packed run identifiers.
+                    gc.collect()
                 spent = 0
                 try:
                     request = fetch(board, name, context, host, scratch, link=link)

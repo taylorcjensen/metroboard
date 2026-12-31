@@ -87,7 +87,10 @@ class _Reader:
         if self.pos - self.start > 128:
             raise _Invalid('oversized identifier')
         try:
-            return str(self.buf[self.start:self.pos], 'utf-8')
+            # Decode through the existing view, without a bytearray copy.
+            # Arrival's prediction cursor already carries a slice in buf.
+            source = getattr(self, 'view', self.buf)
+            return str(source[self.start:self.pos], 'utf-8')
         except ValueError:
             raise _Invalid('invalid string')
 

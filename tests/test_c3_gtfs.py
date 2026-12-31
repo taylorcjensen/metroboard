@@ -20,7 +20,7 @@ def identity(x):
 
 # MicroPython's Viper casts use the same byte indices as these checked buffers.
 with patch.dict(sys.modules, micropython=SimpleNamespace(viper=identity)):
-    Projector = runpy.run_module("metro.c3_gtfs", init_globals={"ptr8": identity})["Projector"]
+    Projector = runpy.run_module("metro.c3_gtfs", init_globals={"ptr8": identity, "ptr16": lambda b: memoryview(b).cast("H")})["Projector"]
 
 
 def trip(route=b"3", direction=1):
@@ -72,6 +72,7 @@ class NativeDecoder(unittest.TestCase):
         actual = parse(self.panel, chunks, True, self.scratch)
         self.assertEqual((actual.entries, actual.stamp, actual.count, actual.unknown, actual.future),
                          (ref.entries, ref.stamp, ref.count, ref.unknown, ref.future))
+        self.assertEqual(actual.tags, ref.tags)
         if expected is not None:
             self.assertEqual(actual.projected, expected)
         return actual
@@ -95,6 +96,19 @@ class NativeDecoder(unittest.TestCase):
                 for platform in (b"111N", b"112S"):
                     data += schedule(d, first(1700000001)) + report(d, 2, status, platform)
         self.compare([data], len(ROUTES) * 6)
+
+    def test_compact_pulse_skips_only_known_future_rows(self):
+        for fast in (False, True):
+            part = Batch(self.panel, compact=True)
+            d = Projector(part) if fast else Decoder(part.emit, None, part)
+            d.feed(HEADER + FUTURE + PAIR + FUTURE + schedule(B) + report(B))
+            part.seal(d.finish())
+            part.inherit(None)
+            ref = parse(self.panel, [HEADER + PAIR + schedule(B) + report(B)], False)
+            self.assertEqual((part.future, part.count), (2, 4))
+            self.assertEqual(part.entries, ref.entries)
+            self.assertEqual(part.tags, ref.tags)
+            self.assertEqual(len(part.beats), 2)
 
     def test_pairing_across_windows(self):
         # Force a split at every byte of a pair at the edge of the native

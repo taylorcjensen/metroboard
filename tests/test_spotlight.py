@@ -39,14 +39,14 @@ class Spotlight(TestCase):
                 board.control.change('brightness', 255)
                 board.control.change('color', 'Warm white')
                 board.draw(0, 100)
-                normal = bytes(board.draw(300, 100))
+                normal = bytes(board.draw(1200, 100))
                 self.assertEqual(normal[:9], bytes(3) + bytes(lights._WARM) + bytes(3))
-                t = 300
+                t = 1200
                 previous = normal
                 for focus in ROUTES:
                     select(board, focus)
                     self.assertEqual(board.draw(t, 100), previous)
-                    t += 300
+                    t += 1200
                     previous = bytes(board.draw(t, 100))
                     for i, route in enumerate(ROUTES):
                         rgb = lights._COLORS[lights.PALETTE[route]] if route == focus else spotlight.DIM_WARM
@@ -54,7 +54,7 @@ class Spotlight(TestCase):
                     self.assertEqual(previous[-3:], bytes(3))
                 select(board, 'Off')
                 self.assertEqual(board.draw(t, 100), previous)
-                self.assertEqual(board.draw(t + 300, 100), normal)
+                self.assertEqual(board.draw(t + 1200, 100), normal)
 
     def test_shared_turns_motion_and_panel(self):
         rows = [(0, '3', 'N', 1), (0, '1', 'N', 2), (1, '2', 'N', 2), (2, '3', 'N', 1)]
@@ -69,9 +69,9 @@ class Spotlight(TestCase):
                     strip = SimpleNamespace(buf=bytearray((PIXELS + INDICATORS) * 3), write=lambda: None)
                     panel = Panel(strip, [None] * 5)
                     samples = []
-                    times = ((3300, 6300, 7300, 9800, 14300) if motion == 'Pulse'
-                             else (1600, 2700, 3100, 4100, 5900))
-                    for t in (0, 300, *times):
+                    times = ((4200, 7200, 8200, 10700, 15200) if motion == 'Pulse'
+                             else (2500, 3600, 4000, 5000, 6800))
+                    for t in (0, 1200, *times):
                         frame = board.draw(t, 100)
                         panel.show(frame, board.control.values, t)
                         pwm = bytes(strip.buf[:PIXELS*3])

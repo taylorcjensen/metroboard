@@ -23,8 +23,15 @@ PALETTE = {route: i for i, group in enumerate(_GROUPS) for route in group.split(
 DIM_TURN = 2 * (len(_GROUPS) + 1)  # after full warm white
 _HOLDS = sum(1 << (2 * i) for i in range(len(_COLORS)))
 _WHITE_BIT = 1 << (2 * len(_GROUPS))
-_FADE = 300
+_FADE = 1200
 _ENTER = _FADE + 1
+CYCLE = 6000
+# A run's peak time is 1-based (0 = no moving clock). These flags are
+# outside both the clock and fade ranges. See the matching C3 hot loops.
+DEPART = 0x4000
+FRESH = 0x8000
+_LIVE_OUT = 0x4000
+_LIVE_IN = 0x8000
 # Base ticks: one hold/pulse followed by a full-brightness blend.
 # Pulse advances 2 ticks per 5 ms (6 s solo, 5 s + 2 s shared). Scaling
 # time instead of these spans keeps 22 turns in the 16-bit phase clock.
@@ -73,11 +80,26 @@ class Renderer:
         self.speeds = None  # optional Arrival bytearray, one rate per LED
         self.radius = None
         self.center = None
-        self.last = 0
+        self.last = self.clock = 0
+        self.origins = self.targets = None
         self.in_effect = False
         self.scene = self.alerts = self.quiet = self.countdown = None
         self.dark = True
         self.style = None
+
+    def track(self, enabled):
+        # Only the feed projection needs run clocks. Shared turns keep
+        # their own timeline; each run's solo clock survives in the feed.
+        if not enabled:
+            self.origins = self.targets = None
+            return
+        if self.origins is None:
+            self.origins = array('H', bytearray(len(self.phase) * 2))
+            self.targets = array('H', self.origins)
+        elif self.masks is None:
+            for i in range(len(self.targets)):
+                self.targets[i] = 0
+        self.first = (self.clock + (0 if self.in_effect else _FADE)) % CYCLE + 1
 
     def update(self, indications, focus=None):
         """Replace the whole snapshot. Input order and multiplicity don't matter."""

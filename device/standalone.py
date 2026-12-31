@@ -52,17 +52,15 @@ def load():
     # full packets later. Neither socket connects or sends a request.
     reserved = []
     try:
-        context = None
+        # Both reservations share one CA context, like the live poller.
+        # Reserving two copies leaves too little Python heap for a busy
+        # train handoff. A later heap split then starves the strip driver.
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        if mqtt:
+            context.verify_mode = ssl.CERT_REQUIRED
+            with open("mta.der", "rb") as cert:
+                context.load_verify_locations(cadata=cert.read())
         for _ in range(2):
-            # With a permanent MQTT socket, reserve the native certificate
-            # storage too. Otherwise the growing GC heap can take the space
-            # needed to write a frame while a train response is in flight.
-            if context is None or mqtt:
-                context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-                if mqtt:
-                    context.verify_mode = ssl.CERT_REQUIRED
-                    with open("mta.der", "rb") as cert:
-                        context.load_verify_locations(cadata=cert.read())
             sock = socket.socket()
             try:
                 reserved.append(context.wrap_socket(sock, server_hostname="api-endpoint.mta.info",
@@ -92,6 +90,7 @@ def load():
 
 
 def start():
+    global load
     Pin = machine.Pin
     held = all(not Pin(i, Pin.IN, Pin.PULL_UP).value() for i in (3, 1, 4, 5, 6))
     if held or machine.reset_cause() == machine.WDT_RESET or "nyc.failed" in os.listdir():
@@ -99,6 +98,7 @@ def start():
         return
     try:
         run = load()
+        del load  # the boot-only allocator never runs again without a reset
         import asyncio
         import gc
         gc.collect()

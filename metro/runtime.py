@@ -340,6 +340,13 @@ async def run():
     board = Board(atlas, control=control)
     board.live = bool(config)
     if config and sys.platform == "esp32":
+        # Allocate long-lived tables before MQTT and the first live feed
+        # interleave small, short-lived allocations with the display state.
+        from .heatmap import Heatmap
+        board.heat = Heatmap(atlas)
+        if control.values["motion"] == "Pulse":
+            board.renderer.track(True)
+        gc.collect()
         # Keep native rendering, but share the portable parser with
         # Arrival when MQTT has to coexist with TLS and the RMT driver.
         from . import fetch
@@ -359,7 +366,7 @@ async def run():
     # Collect transient decoding objects before waiting for a failed allocation.
     # Keep a contiguous region available for the next entity and TLS session.
     if hasattr(gc, "threshold"):
-        gc.threshold(4096)
+        gc.threshold(3072 if config.get("mqtt") else 4096)
     watchdog = machine.WDT(timeout=60000)
     tasks = [frames(board, panel, watchdog, config)]
     if config:

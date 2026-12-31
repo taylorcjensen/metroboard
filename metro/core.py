@@ -1,6 +1,9 @@
 """Shared clock, controls and transaction boundary for complete MTA snapshots."""
 
 import asyncio
+from array import array
+from binascii import crc32
+from struct import pack
 
 from . import lights, spotlight
 from .gtfs import MAX_VEHICLES, ROUTES
@@ -34,7 +37,6 @@ def _rail(atlas):
     # service table (not every S-prefixed stop) and calibrated LED indices.
     if not atlas.network:
         return None
-    from array import array
     rail = array("H", (atlas.led(i) for i, hue in enumerate(atlas.network.primary)
                        if hue == lights.PALETTE["SI"]))
     if len(rail) == 21 and len(set(rail)) == len(rail):
@@ -236,14 +238,73 @@ class Control:
 class Batch:
     # Exactly one packed entry per qualifying vehicle, including overlaps.
     # Keep trip metadata for inspection on the host, not in the display heap.
-    def __init__(self, atlas, inspect=False):
+    def __init__(self, atlas, inspect=False, track=True, compact=False, reserve=0):
         self.atlas = atlas
-        self.entries = bytearray()
+        # MicroPython 1.25 keeps the capacity of a cleared bytearray. Size
+        # from the last *complete* snapshot to avoid growing the largest
+        # buffer repeatedly between packet and decoder allocations. The
+        # estimate is never a limit and we don't reuse live snapshot bytes.
+        self.entries = bytearray(reserve)
+        if reserve:
+            self.entries[:] = b''
+        # Pulse only. Keep the 3-byte station records and inspection offsets
+        # unchanged. A tag identifies a run, not a color, platform or row.
+        self.tags = bytearray(reserve // 3 * 4) if track else None
+        if self.tags:
+            self.tags[:] = b''
+        self.compact = compact and track and not inspect
+        self.beats = None
         self.details = [] if inspect else None
         self.pending = []
         self.projected = 0
         self.unknown = self.future = self.count = 0
         self.header = self.stamp = 0
+
+    def tag(self, flags, key, trip, date):
+        # CRC is just a compact animation key. Include service and direction;
+        # do not include status, sequence, station or observation time.
+        value = 0
+        if flags != 255 and trip:
+            value = crc32(trip + b'\0' + date, (flags >> 2) * 2 + (key & 1))
+        self.tags.extend(pack('<I', value))
+
+    def _unique(self, tag):
+        # A byte search can also match across the boundary between two tags.
+        match = -1
+        pos = self.tags.find(tag)
+        while pos >= 0:
+            if not pos % 4:
+                if match >= 0:
+                    return -1
+                match = pos // 4
+            pos = self.tags.find(tag, pos + 1)
+        return match
+
+    def inherit(self, old):
+        # Only compare successive complete snapshots of this feed. Search
+        # packed bytes in C instead of allocating a dictionary of trip strings.
+        if self.tags is None:
+            return
+        self.beats = array('H', bytearray((len(self.entries) // 3) * 2))
+        if old is None or not old.beats:
+            return
+        for i in range(len(self.beats)):
+            off = i * 4
+            tag = self.tags[off:off + 4]
+            if tag == b'\0\0\0\0':
+                continue
+            k = old._unique(tag)
+            if k < 0 or self._unique(tag) != i:
+                continue
+            before = old.entries[k * 3 + 2]
+            if before == 255:
+                continue
+            if before & 3 == 1:
+                # A departure starts from peak, not a previous moving clock.
+                if self.entries[i * 3 + 2] & 3 != 1:
+                    self.beats[i] = lights.DEPART
+            elif old.beats[k] != lights.DEPART or self.entries[i * 3 + 2] & 3 != 1:
+                self.beats[i] = old.beats[k]
 
     def emit(self, route, stop, status, trip, date, timestamp, sequence, first):
         self.count += 1
@@ -263,12 +324,18 @@ class Batch:
             elif not first or first > self.header:
                 # Avoid a pending tuple and boxed timestamp for every
                 # scheduled train when the feed clock is already known.
-                flags = 255
                 self.future += 1
+                # The live Pulse display never needs a clock, departure
+                # offset or station for a train withheld from this snapshot.
+                if self.compact:
+                    return
+                flags = 255
         key = (index << 1) | (stop[-1] == "S")
         self.entries.append(key & 255)
         self.entries.append(key >> 8)
         self.entries.append(flags)
+        if self.tags is not None:
+            self.tag(flags, key, trip.encode(), date.encode())
         if self.details is not None:
             self.details.append((trip, date, timestamp, sequence))
         return len(self.entries) - 3  # offset for an optional platform prediction
@@ -281,6 +348,9 @@ class Batch:
             if not first or first > stamp:
                 # Unknown origin departure: no evidence a trip has started.
                 self.entries[offset + 2] = 255
+                if self.tags is not None:
+                    start = offset // 3 * 4
+                    self.tags[start:start + 4] = b'\0\0\0\0'
                 self.future += 1
         self.pending = None
 
@@ -300,9 +370,25 @@ class Batch:
                 continue
             yield off // 3, key, service, (flags & 3) != 1
 
-    def visible(self, settings):
-        for _, key, route, moving in self.rows(settings):
-            yield self.atlas.led(key >> 1), route, moving
+    def visible(self, settings, renderer=None):
+        for row, key, route, moving in self.rows(settings):
+            led = self.atlas.led(key >> 1)
+            if renderer is not None and renderer.targets is not None and self.beats is not None:
+                beat = self.beats[row]
+                if moving and (not beat or beat == lights.DEPART):
+                    # A departure is already at peak. Only a new sighting
+                    # waits for the entry fade before starting its pulse.
+                    if beat:
+                        beat = renderer.clock + 1
+                        self.beats[row] = beat
+                    else:
+                        self.beats[row] = renderer.first
+                        beat = renderer.first | lights.FRESH
+                # A resident keeps its turn when another same-hue run joins.
+                prev, chosen = renderer.origins[led], renderer.targets[led]
+                if beat and (not chosen or beat == prev or (chosen != prev and beat < chosen)):
+                    renderer.targets[led] = beat
+            yield led, route, moving
 
 
 class Board:
@@ -326,9 +412,13 @@ class Board:
         self.heat = self.scene_key = self.alerts = None
         self.alert_stamp = 0
         self._speed_time = self._speed_revision = None
+        self._last_ms = 0
 
-    def stage(self):
-        return Batch(self.atlas, self.inspect)
+    def stage(self, name=None):
+        track = self.control.values['motion'] == 'Pulse'
+        prior = self.feeds.get(name) if self.live and not self.inspect else None
+        reserve = len(prior.entries) + 6 if prior and prior.entries else 0
+        return Batch(self.atlas, self.inspect, track, self.live, reserve)
 
     def commit(self, name, batch, stamp, unix):
         if name not in FEEDS or batch.atlas is not self.atlas:
@@ -337,6 +427,7 @@ class Board:
         if (old and old.stamp > stamp) or stamp > unix + 30:
             raise ValueError("out of order")
         batch.seal(stamp)
+        batch.inherit(old if old and -30 <= unix - old.stamp <= 60 else None)
         if self.heat is None:
             from .heatmap import Heatmap
             self.heat = Heatmap(self.atlas)
@@ -348,7 +439,7 @@ class Board:
 
     def _indications(self):
         for name in self.active:
-            yield from self.feeds[name].visible(self.control.values)
+            yield from self.feeds[name].visible(self.control.values, self.renderer)
 
     def refresh(self, unix):
         if not self.dirty and unix == self._second and self._selection == self.control.revision:
@@ -360,6 +451,12 @@ class Board:
             renderer = self.renderer
             cfg = self.control.values
             focus = spotlight.selected(cfg)
+            tracking = cfg['motion'] == 'Pulse'
+            if not tracking:
+                # Release old Pulse snapshots before loading other modes.
+                for batch in self.feeds.values():
+                    batch.tags = batch.beats = None
+            renderer.track(tracking)
             if renderer.masks is None:
                 renderer.update(self._indications(), focus)
             else:
@@ -371,9 +468,9 @@ class Board:
                 else:
                     route = OPTIONS["route"].index(cfg["route"]) - 1
                 direction = OPTIONS["direction"].index(cfg["direction"]) - 1
-                lights._c3.clear(renderer.wanted)
+                lights._c3.clear(renderer)
                 for name in active:
-                    lights._c3.project(renderer.wanted, self.feeds[name], codes, route, direction)
+                    lights._c3.project(renderer, self.feeds[name], codes, route, direction)
                 renderer.style = None
             if self.scene_key and self.scene_key[0] in CITY:
                 renderer.scene.update()
@@ -425,6 +522,11 @@ class Board:
         control = self.control
         if not control.values["power"]:
             return self.renderer.blank()
+        # Integrate short frame deltas instead of taking the wrapping system
+        # clock modulo the pulse period (the two cycles do not align).
+        r = self.renderer
+        r.clock = (r.clock + ((ms - self._last_ms) & TICK_MASK)) % lights.CYCLE
+        self._last_ms = ms
         self.refresh(unix)
         elapsed = control.advance(ms, self.live and not self.active)
         cfg = control.values
@@ -433,7 +535,6 @@ class Board:
             effect = control.resume
         if not self.scene_key or self.scene_key[0] != effect or self.scene_key[1] != control.restart:
             self._scene(effect)
-        r = self.renderer
         if effect == NORMAL and cfg["motion"] == "Arrival":
             if r.speeds is None:
                 r.speeds = bytearray(self.atlas.size)

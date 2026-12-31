@@ -109,12 +109,18 @@ class Atlas:
             stop = stop[:3]
         if len(stop) != 3:
             return -1
-        key = stop.encode()
+        # Compare the sorted ASCII keys as 24-bit integers. A slice at
+        # every probe creates garbage for every vehicle in the live feed.
+        raw = stop.encode()
+        if len(raw) != 3:
+            return -1
+        key = (raw[0] << 16) | (raw[1] << 8) | raw[2]
+        rows = self.rows
         lo, hi = 0, self.count
         while lo < hi:
             mid = (lo + hi) >> 1
             off = mid * 5
-            test = self.rows[off:off + 3]
+            test = (rows[off] << 16) | (rows[off + 1] << 8) | rows[off + 2]
             if key == test:
                 return mid
             if key < test:

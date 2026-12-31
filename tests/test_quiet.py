@@ -75,11 +75,11 @@ class QuietTest(unittest.TestCase):
         self.settings['motion'] = 'Solid'
         self.r._trains(5, self.settings)
         self.assertEqual(self.r.train, partial)
-        self.r._trains(400, self.settings)
+        self.r._trains(1200, self.settings)
         self.assertEqual(self.r.train, bytes(6))
         self.r.update([(1, 'A', False)])
         self.r._trains(5, self.settings)
-        self.r._trains(400, self.settings)
+        self.r._trains(1200, self.settings)
         self.settings['motion'] = 'Quiet'
         self.q = Quiet(self.r)
         self.assertEqual(self.draw(0), bytes((0, 0, 0, 0, 0, 255)))
