@@ -46,8 +46,8 @@ Open <http://127.0.0.1:8765/>. Select **Trains** and search for `A15` to see two
 
 ## Keep private files private
 
-- `firmware/` is for the original application inputs and generated overlays. `artifacts/` is for private calibration, captures, bench images and work records. Git ignores both. A fresh clone has neither.
-- Keep full backups, device keys and provisioned images **outside** the checkout. An image can contain plaintext Wi-Fi and broker credentials. Never attach a backup, private image, board photo or raw serial log to an issue.
+- `firmware/` is for the original application inputs and generated overlays. `artifacts/` is for private calibration, captures, bench images and work records. `private/` is reserved for local device records. Git ignores all three directories. A fresh clone has none of them.
+- Keep an independent backup **outside** the checkout. `git clean -fdx` can erase ignored files. If you keep device files in `private/`, restrict access to your account. An image can contain plaintext Wi-Fi and broker credentials. Never attach a backup, private image, board photo or raw serial log to an issue.
 - Review staged **content** as well as filenames. The [hook](.githooks/pre-commit) checks ignored paths, not secrets pasted into a tracked file. CI runs after a push.
 - A filesystem image is not a complete flash backup. There is no automatic factory rollback. Read the [hardware precautions](docs/device.md#before-a-hardware-change) before any device operation.
 
@@ -65,4 +65,6 @@ See [test commands and prerequisites](docs/README.md#run-the-tests). A successfu
 
 ## License
 
-The [MIT license](LICENSE) covers this project's code. It does not grant rights to Design Rules firmware or other files you supply. Review the [MTA data terms](docs/architecture.md#data-source-and-limits) before any deployment or distribution.
+The [MIT license](LICENSE) covers this project's code. It does not grant rights to Design Rules firmware, MTA data or other files you supply.
+
+**Standalone NYC requests live data directly from the MTA.** The [MTA feed terms](https://www.mta.info/developers/terms-and-conditions) require applications that provide data to others to store and serve it from a non-MTA server. This project does not include that server. Do not deploy the direct-fetch design for other users. See [data source and limits](docs/architecture.md#data-source-and-limits).

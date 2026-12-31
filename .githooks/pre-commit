@@ -2,13 +2,16 @@
 # Run before the commit, not just in CI: a push to GitHub is already public.
 set -eu
 
-if ! git check-ignore --quiet --no-index -- firmware/private-input; then
-    echo "Refusing to commit: firmware/ must stay ignored." >&2
-    exit 1
-fi
+for dir in firmware artifacts private; do
+    if ! grep -Fxq "/$dir/" .gitignore || ! git check-ignore --quiet --no-index -- "$dir/private-input"; then
+        echo "Refusing to commit: $dir/ must stay ignored." >&2
+        exit 1
+    fi
+done
 
-blocked=$(git ls-files --cached --ignored --exclude-from=.gitignore --exclude=/firmware)
+blocked=$(git ls-files --cached --ignored --exclude-from=.gitignore \
+    --exclude=/firmware --exclude=/artifacts --exclude=/private)
 if [ -n "$blocked" ]; then
-    echo "Refusing to commit firmware or ignored files. Check git diff --cached --name-only." >&2
+    echo "Refusing to commit private or ignored files. Check git diff --cached --name-only." >&2
     exit 1
 fi

@@ -1,6 +1,7 @@
-# Private input. Do not make exceptions for files in this directory.
+# Private inputs and work records. Do not make exceptions under these paths.
 /firmware/
 /artifacts/
+/private/
 
 # Common board files, in case a backup is unpacked in the wrong place.
 *.bin
