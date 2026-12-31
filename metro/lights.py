@@ -25,8 +25,9 @@ _HOLDS = sum(1 << (2 * i) for i in range(len(_COLORS)))
 _WHITE_BIT = 1 << (2 * len(_GROUPS))
 _FADE = 300
 _ENTER = _FADE + 1
-# Shared stations: one slow hold/pulse followed by a full-brightness blend.
-# Even all 22 line/motion combinations fit the unsigned 16-bit phase clock.
+# Base ticks: one hold/pulse followed by a full-brightness blend.
+# Pulse advances 2 ticks per 5 ms (6 s solo, 5 s + 2 s shared). Scaling
+# time instead of these spans keeps 22 turns in the 16-bit phase clock.
 _TURN = 2800
 _DIP = 2000
 _PERIOD = 2400
@@ -64,7 +65,7 @@ class Renderer:
         self.phase = array('H', bytearray(2 * n))
         self.fade = array('H', bytearray(2 * n))
         self.dipping = bytearray(n)
-        self.fraction = bytearray(n)  # single-turn phase remainder in 1/128 ms
+        self.fraction = bytearray(n)  # fifths of a tick in Pulse, 128ths in Organic/Arrival
         self.speeds = None  # optional Arrival bytearray, one rate per LED
         self.radius = None
         self.center = None
@@ -103,7 +104,7 @@ class Renderer:
         white = settings['color'] == 'Warm white' and not spotlight.selected(settings)
         motion = settings['motion']
         solid = motion == 'Solid'
-        rate_mode = 1 if motion == 'Organic' else 0
+        rate_mode = 3 if motion == 'Pulse' else 1 if motion == 'Organic' else 0
         if motion == 'Arrival' and isinstance(self.speeds, bytearray) and len(self.speeds) == len(self.phase):
             rate_mode = 2
         changed = self.style is None or white != self.style[0] or solid != self.style[1]

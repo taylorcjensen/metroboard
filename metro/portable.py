@@ -51,6 +51,12 @@ def trains(rdr, dt, white, solid, rate_mode, changed):
             rdr.fraction[i] = 0
             fade, elapsed = (0 if rdr.in_effect else _FADE), 0
         step = max(0, elapsed - fade)
+        if rate_mode == 3:
+            # Slow only the phase clock, not the entry fade. Carry fifths
+            # across frames; a leftover from another rate must stay sub-tick.
+            scaled = step * 2 + rdr.fraction[i] % 5
+            rdr.fraction[i] = scaled % 5
+            step = scaled // 5
         phase = rdr.phase[i]
         if not turns:
             buf[j] = buf[j + 1] = buf[j + 2] = 0
@@ -58,7 +64,7 @@ def trains(rdr, dt, white, solid, rate_mode, changed):
             turn = turns[0]
             if turn & 1:
                 if phase or rdr.dipping[i]:
-                    if rate_mode:
+                    if rate_mode == 1 or rate_mode == 2:
                         # Scatter adjacent LEDs across stable, mostly slow rates.
                         # Reduce long gaps before multiplying (32-bit Viper).
                         rate = rdr.speeds[i] if rate_mode == 2 else 72 + ((i * 40503 >> 10) & 63)

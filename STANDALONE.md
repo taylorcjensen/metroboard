@@ -75,13 +75,13 @@ A prediction can be available before a train starts. If its position is missing,
 
 | Mode | Train display |
 | --- | --- |
-| **Pulse** | A moving train pulses. When it stops, the current pulse finishes at peak brightness. |
+| **Pulse** | A moving train on its own LED pulses once every 6 seconds. When it stops, the current pulse finishes at peak brightness. |
 | **Organic** | Each LED has a repeatable pulse rate. Nearby lights drift out of phase. |
-| **Arrival** | The pulse speeds up during the last 120 seconds before a predicted arrival. Without a current prediction for the same trip, stop sequence and platform, it uses the normal rate. |
+| **Arrival** | The pulse speeds up during the last 120 seconds before a predicted arrival. Without a current prediction for the same trip, stop sequence and platform, it uses a 2.4-second cycle. |
 | **Quiet** | Positions fade over 1.2 seconds. Shared colors blend instead of taking turns. A highlighted service takes priority. Amber alert lights stay steady. |
 | **Solid** | Trains do not pulse. Different colors still take turns. |
 
-Except in Quiet, a shared LED gives each distinct indication 2 seconds to hold or pulse, then crossfades for 0.8 seconds at peak brightness. Two indications repeat every 5.6 seconds. Organic and Arrival change the speed of single indications, not the timing of shared turns. The simulator lists individual trips even when the LED cannot distinguish them.
+In **Pulse**, a shared LED holds or pulses each indication for 5 seconds. It then blends into the next color over 2 seconds at peak brightness. In **Organic**, **Arrival** and **Solid**, each indication lasts 2 seconds before a 0.8-second blend. The simulator lists individual trips even when the LED cannot distinguish them.
 
 ### Map effects
 

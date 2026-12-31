@@ -135,8 +135,11 @@ class FastPath(unittest.TestCase):
                       [(0, "A", 1), (0, "D", 0), (0, "D", 1)], []):
             plain.update(state)
             native.update(state)
-            for dt in (0, 100, 200, 1000, 1400, 400, 58000, 1000):
-                now += dt
+            # Visit the last turn of the longest possible Pulse cycle.
+            start = now
+            cycle = 22 * 7000
+            for t in (0, 100, 300, 1300, 2700, 3100, 300 + cycle - 5, 300 + cycle):
+                now = start + t
                 expected = plain.draw(now, settings, now)
                 with patch.object(lights, "_c3", fast):
                     self.assertEqual(expected, native.draw(now, settings, now))

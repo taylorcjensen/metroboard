@@ -69,7 +69,9 @@ class Spotlight(TestCase):
                     strip = SimpleNamespace(buf=bytearray((PIXELS + INDICATORS) * 3), write=lambda: None)
                     panel = Panel(strip, [None] * 5)
                     samples = []
-                    for t in (0, 300, 1600, 2700, 3100, 4100, 5900):
+                    times = ((3550, 6300, 7300, 9800, 14300) if motion == 'Pulse'
+                             else (1600, 2700, 3100, 4100, 5900))
+                    for t in (0, 300, *times):
                         frame = board.draw(t, 100, DIM_FLOOR)
                         panel.show(frame, board.control.values, t)
                         pwm = bytes(strip.buf[:PIXELS*3])
@@ -93,5 +95,5 @@ class Spotlight(TestCase):
                     self.assertEqual(solo_dip[4] < peak[4], motion == 'Pulse')
                     self.assertEqual(shared_dip[1] < other[1], motion == 'Pulse')
                     board.control.change('brightness', 1)
-                    panel.show(board.draw(6000, 100, DIM_FLOOR), board.control.values, 6000)
+                    panel.show(board.draw(t + 100, 100, DIM_FLOOR), board.control.values, t + 100)
                     self.assertGreater(strip.buf[10], 0)

@@ -174,6 +174,12 @@ def trains(r, colors, curve, ease, timing, dt: int, flags: int):
         step = elapsed - fade
         if step < 0:
             step = 0
+        if rate_mode == 3:
+            # Pulse: same 2/5 clock for single and shared LEDs. The
+            # 29-bit elapsed time can safely double in a Viper int.
+            scaled = step * 2 + fraction[i] % 5
+            fraction[i] = scaled % 5
+            step = scaled // 5
         phase = phases[i]
         j = i * 3
         if not mask:
@@ -217,7 +223,7 @@ def trains(r, colors, curve, ease, timing, dt: int, flags: int):
                 moving = turn & 1
                 if moving:
                     if phase or dipping[i]:
-                        if rate_mode:
+                        if rate_mode == 1 or rate_mode == 2:
                             if rate_mode == 2:
                                 rate = rates[i]
                             else:

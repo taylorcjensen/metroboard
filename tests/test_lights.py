@@ -28,15 +28,17 @@ class LightsTest(unittest.TestCase):
         self.pixel((1 << 29) - 300)
         peak = self.pixel(0)
         self.assertEqual(peak[2], 255)
-        falling = self.pixel(700)
+        falling = self.pixel(1600)
         r.update([(0, 'E', False)])
-        self.assertLess(self.pixel(1300)[2], falling[2])
-        self.assertEqual(self.pixel(2400), peak)
-        self.assertEqual(self.pixel(4200), peak)
+        bottom = self.pixel(3250)
+        self.assertLess(bottom[2], falling[2])
+        self.assertEqual(bottom[2], 32)  # same deep dip, even as the train stops
+        self.assertEqual(self.pixel(6000), peak)
+        self.assertEqual(self.pixel(10500), peak)
         r.update([(0, 'C', True)])
-        self.assertEqual(self.pixel(5100), peak)
-        self.assertLess(self.pixel(6400)[2], peak[2])
-        self.assertEqual(self.pixel(7500), peak)
+        self.assertEqual(self.pixel(12750), peak)
+        self.assertEqual(self.pixel(16000), bottom)
+        self.assertEqual(self.pixel(18750), peak)
 
     def test_shared_turns_merge_duplicates_and_latch_motion(self):
         r = self.renderer
@@ -46,21 +48,21 @@ class LightsTest(unittest.TestCase):
         red = self.pixel(300)
         self.assertEqual(self.pixel(700), red)
         r.update(reversed(snapshot))
-        self.assertEqual(self.pixel(2300), red)  # 2 s steady after the entry fade
-        blend = self.pixel(2700)
-        blue = self.pixel(3100)  # 800 ms to change colors
+        self.assertEqual(self.pixel(5300), red)  # 5 s steady after the entry fade
+        blend = self.pixel(6300)
+        blue = self.pixel(7300)  # 2 s to change colors
         self.assertGreater(red[0], blue[0])
         self.assertGreater(blend[0], blue[0])
         self.assertGreater(blend[2], red[2])
-        self.pixel(3500)
+        self.pixel(8300)
         r.update([(0, '1', False), (0, 'A', False)])
-        self.assertLess(self.pixel(4100)[2], blue[2])
-        self.assertEqual(self.pixel(5100), blue)
-        self.assertEqual(self.pixel(5900), red)
-        self.assertEqual(self.pixel(9700), blue)
+        self.assertEqual(self.pixel(9800)[2], 32)
+        self.assertEqual(self.pixel(12300), blue)
+        self.assertEqual(self.pixel(14300), red)
+        self.assertEqual(self.pixel(23800), blue)
         r.update(snapshot)
-        self.assertEqual(self.pixel(9800), blue)
-        self.assertLess(self.pixel(15300)[2], blue[2])
+        self.assertEqual(self.pixel(24050), blue)
+        self.assertLess(self.pixel(37800)[2], blue[2])
 
     def test_same_hue_gets_both_turns_including_white(self):
         for color in ('Line colors', 'Warm white'):
@@ -69,11 +71,11 @@ class LightsTest(unittest.TestCase):
             self.pixel(0, color=color)
             high = self.pixel(300)
             self.assertEqual(high, self.pixel(700))
-            self.assertEqual(high, self.pixel(3100))
-            self.assertLess(sum(self.pixel(4100)), sum(high))
-            self.assertEqual(high, self.pixel(5100))
-            self.pixel(5900, motion='Solid')
-            self.assertEqual(high, self.pixel(9700))
+            self.assertEqual(high, self.pixel(7300))
+            self.assertLess(sum(self.pixel(9800)), sum(high))
+            self.assertEqual(high, self.pixel(12300))
+            self.pixel(14300, motion='Solid')
+            self.assertEqual(high, self.pixel(18100))
 
     def test_fade_retargets_without_flash(self):
         self.renderer.update([(0, '7X', False)])

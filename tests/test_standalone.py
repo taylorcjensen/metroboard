@@ -41,19 +41,19 @@ class SnapshotTests(unittest.TestCase):
         peak = bytes(b.draw(300, 100)[:3])
         self.assertGreater(peak[2], peak[0])
         self.assertEqual(b.draw(700, 100)[:3], peak)
-        self.assertEqual(b.draw(2300, 100)[:3], peak)
-        warm = bytes(b.draw(3100, 100)[:3])
+        self.assertEqual(b.draw(5300, 100)[:3], peak)
+        warm = bytes(b.draw(7300, 100)[:3])
         self.assertGreater(warm[0], warm[2])
-        self.assertLess(b.draw(4100, 100)[0], warm[0])
+        self.assertLess(b.draw(9800, 100)[0], warm[0])
         with self.assertRaises(ValueError):
             b.commit("ace", b.stage(), 89, 100)
         self.assertIs(b.feeds["ace"], blue)
-        b.draw(5100, 150)
+        b.draw(12300, 150)
         self.assertEqual(b.active, ("ace", "bdfm"))
-        b.draw(5900, 151)
+        b.draw(14300, 151)
         self.assertEqual(b.active, ("bdfm",))
-        b.draw(9700, 161)
-        self.assertFalse(any(b.draw(10000, 161)))
+        b.draw(18100, 161)
+        self.assertFalse(any(b.draw(18400, 161)))
 
     def test_route_not_hue_direction_and_scheduled_origins(self):
         b = self.b
