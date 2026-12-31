@@ -240,8 +240,7 @@ def _scan(d, pos: int, size: int) -> int:
 class Projector(Decoder):
     """Use the same 4096-byte window for native pairs and portable fallback."""
     def __init__(self, batch, buf=None):
-        super().__init__(batch.emit, buf)
-        self.batch = batch
+        super().__init__(batch.emit, buf, batch)
         # Bound the output per window, not per feed. A full buffer also
         # triggers fallback before the next uncommitted pair.
         self.packed = bytearray(192)

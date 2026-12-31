@@ -196,6 +196,37 @@ class FeedConnections(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"Connection: close", last.args[0])
         peer[1].wait_closed.assert_awaited_once()
 
+    async def test_keep_alive_between_sweeps_and_retire_on_schedule(self):
+        b = Board(small())
+        shared = self.peer((self.ok + self.fixed) * 4)
+        renewed = self.peer(self.ok + self.fixed)
+        reports = []
+
+        async def pause(delay):
+            if not delay:  # A cooperative yield while reading the response body.
+                return
+            reports.append(b.last_sweep)
+            if len(reports) == 5:
+                raise asyncio.CancelledError()
+
+        with patch.object(fetch, "FEEDS", ("irt", "si")), \
+                patch.object(fetch, "_MAX_SWEEPS", 2), \
+                patch.object(asyncio, "open_connection", AsyncMock(side_effect=[shared, renewed])), \
+                patch.object(asyncio, "sleep", side_effect=pause):
+            with self.assertRaises(asyncio.CancelledError):
+                await fetch.poll(b, None)
+        self.assertEqual(reports, [None, None, (1, 2), (1, 2), (0, 2)])
+        self.assertFalse(b.errors)
+        self.assertIsNone(b.idle_link)
+        for _, writer in (shared, renewed):
+            writer.wait_closed.assert_awaited_once()
+        requests = shared[1].write.call_args_list
+        self.assertEqual(len(requests), 4)
+        for req in requests[:-1]:
+            self.assertIn(b"Connection: keep-alive", req.args[0])
+        self.assertIn(b"Connection: close", requests[-1].args[0])
+        renewed[1].write.assert_called_once()
+
     async def test_native_memory_error_is_distinct_from_network_outage(self):
         from errno import ENOMEM, ETIMEDOUT
         from metro.core import FEEDS

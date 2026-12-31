@@ -63,6 +63,40 @@ class ArrivalTests(unittest.TestCase):
                 batch = self.publish(first + second + train())
                 self.assertEqual(list(batch.eta), [NOW + 40, 0])
 
+    def test_compact_pulses_match_inspection_and_keep_late_headers(self):
+        for due in (None, -5, 0, 40, 119, 120, 179, 180, 254, 255, 330):
+            data = update(prediction(due=due)) + train()
+            self.publish(data)
+            expected = [self.speed(age) for age in (-30, 0, 10, 30, 59, 60)]
+            for payload in (HEADER + data, data + HEADER):
+                with self.subTest(due=due, header_first=payload.startswith(HEADER)):
+                    b = Board(atlas())
+                    part = b.stage()
+                    dec = arrival.Decoder(part, compact=True)
+                    dec.feed(payload)
+                    b.commit('irt', part, dec.finish(), NOW)
+                    self.assertEqual(isinstance(part.eta, bytearray), payload.startswith(HEADER))
+                    actual = []
+                    for age in (-30, 0, 10, 30, 59, 60):
+                        b.refresh(NOW + age)
+                        arrival.speeds(b, NOW + age, self.out)
+                        actual.append(self.out[0])
+                    self.assertEqual(actual, expected)
+
+    def test_compact_scheduled_origins_use_feed_time(self):
+        from test_c3_gtfs import PAIR, FUTURE
+        b = Board(atlas())
+        part = b.stage()
+        dec = arrival.Decoder(part, compact=True)
+        dec.feed(HEADER + PAIR + FUTURE)
+        self.assertFalse(part.pending)
+        with self.assertRaises(ValueError):
+            part.seal(NOW + 1)  # The early origin decisions depend on the feed clock.
+        b.commit('irt', part, dec.finish(), NOW)
+        self.assertEqual(part.future, 1)
+        self.assertNotEqual(part.entries[2], 255)
+        self.assertEqual(part.entries[5], 255)
+
     def test_no_guessing(self):
         good = update(prediction())
         cases = [train(), good + train(0), good + train(4), good + train(stop=b'111S'),

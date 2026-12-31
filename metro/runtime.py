@@ -140,7 +140,7 @@ async def network_tasks(board, config, scratch):
         await asyncio.sleep(3)
 
 
-def _room_for_rmt(esp):
+def _room_for_rmt(esp, receiving=False):
     # MP 1.25 installs a temporary native driver on every write. Its task
     # can block if native RAM runs out while TLS holds packet buffers.
     # These are conservative device watermarks, not driver size guarantees.
@@ -148,7 +148,9 @@ def _room_for_rmt(esp):
     for region in esp.idf_heap_info(esp.HEAP_DATA):
         free += region[1]
         largest = max(largest, region[2])
-    return free >= 12000 and largest >= 4096
+    # During an HTTPS response packets can arrive between this sample
+    # and the native driver's temporary task allocation.
+    return free >= (15000 if receiving else 12000) and largest >= 4096
 
 
 def _release_modes(board):
@@ -161,6 +163,11 @@ def _release_modes(board):
     c, r = board.control, board.renderer
     cfg = c.values
     effect = board.scene_key[0]
+    for batch in board.feeds.values():
+        if cfg['motion'] != 'Arrival' and hasattr(batch, 'eta'):
+            del batch.eta
+        if c.watch is None and hasattr(batch, 'departures'):
+            del batch.departures
     art = effect not in CITY and effect not in (NORMAL, WAVE, 'Six Degrees', 'Journey', 'Heatmap')
     if not art:
         r.center = r.radius = None
@@ -185,7 +192,7 @@ async def frames(board, panel, watchdog, configured):
     revision = -1
     log = time.ticks_ms()
     previous = log
-    last_write = None
+    last_write = blocked = None
     max_draw = max_show = max_interval = 0
     peak, gap, count = 0, 0, 0
     while True:
@@ -198,6 +205,10 @@ async def frames(board, panel, watchdog, configured):
         frame = board.draw(now, stamp, DIM_FLOOR)
         if esp and revision != board.control.revision and board.control.values['power']:
             revision = board.control.revision
+            # Without remote control no further wave can be requested
+            # until reboot. Do not retain its LED times and hues all day.
+            if not configured.get("mqtt") and board.control.values['effect'] != WAVE:
+                board.control.wave = None
             _release_modes(board)
         max_draw = max(max_draw, time.ticks_diff(time.ticks_ms(), start))
         missing = len(board.active) != len(FEEDS)
@@ -206,11 +217,21 @@ async def frames(board, panel, watchdog, configured):
         status = 1 if not configured else 2 if missing else 0
         # Hold the last latched frame during native heap pressure. Never
         # switch to bit-banging. A deferred blackout retries until written.
-        if esp and not (panel.dark and not board.control.values["power"]) and not _room_for_rmt(esp):
+        if (esp and not (panel.dark and not board.control.values["power"])
+                and not _room_for_rmt(esp, board.receiving)):
             deferred += 1
-            await release_for_strip(board)
+            if blocked is None:
+                blocked = start
+            # Packet buffers can dip below the watermark briefly during
+            # a download. Do not turn each such dip into another handshake.
+            # Release idle TLS immediately, or retire a busy link if the
+            # pressure persists. Never write until the RMT check passes.
+            if (board.idle_link is not None or not board.control.values["power"]
+                    or time.ticks_diff(start, blocked) >= 350):
+                await release_for_strip(board)
             await asyncio.sleep_ms(25)
             continue
+        blocked = None
         before_show = time.ticks_ms()
         written = panel.show(frame, board.control.values, now, status)
         done = time.ticks_ms()
@@ -295,7 +316,7 @@ async def run():
             control._launch()
         atlas.compact("stations.dat")
         gc.collect()
-    scratch = buffers() if config else None
+    scratch = buffers(1024) if config else None
     board = Board(atlas, control=control)
     board.live = bool(config)
     if config and sys.platform == "esp32":
@@ -319,7 +340,7 @@ async def run():
     if hasattr(gc, "threshold"):
         gc.threshold(4096)
     watchdog = machine.WDT(timeout=60000)
-    tasks = [frames(board, panel, watchdog, bool(config))]
+    tasks = [frames(board, panel, watchdog, config)]
     if config:
         tasks.append(settings(board.control))
         tasks.append(network_tasks(board, config, scratch))

@@ -212,8 +212,9 @@ class Decoder:
     and only for an exact route/trip/date match. Reordered or absent updates
     leave first unknown; no lookahead or unbounded trip table.
     """
-    def __init__(self, emit, buf=None):
+    def __init__(self, emit, buf=None, batch=None):
         self.emit = emit
+        self.batch = batch
         self.reader = _Reader(buf)
         self.timestamp = 0
         self.previous = None
@@ -284,6 +285,8 @@ class Decoder:
             if self.timestamp:
                 raise _Invalid('duplicate header')
             self.timestamp = r.header(size)
+            if self.batch is not None:
+                self.batch.header = self.timestamp
         elif key == 18:
             previous = self.previous
             self.previous, vehicle = r.entity(size)

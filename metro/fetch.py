@@ -14,6 +14,7 @@ _projector = None
 HOST = "api-endpoint.mta.info"
 BASE = "/Dataservice/mtagtfsfeeds/nyct-v2%2Fgtfs"
 _LIMIT = 2097152
+_MAX_SWEEPS = 8  # bound TLS lifetime, not the request rate
 _EPOCH = 946684800 if time.gmtime(0)[0] == 2000 else 0
 
 
@@ -134,6 +135,7 @@ class _Link:
         self.reader = self.writer = None
         self.opens = self.gets = 0
         self.last = FEEDS[-1]
+        self.retire = True
 
     async def close(self):
         writer = self.writer
@@ -158,11 +160,11 @@ async def release_for_strip(board):
 def _decoder(stage, record, arrival=False, watch=None):
     if arrival:
         from .arrival import Decoder as Predictions
-        decoder = Predictions(stage, record)
+        decoder = Predictions(stage, record, _projector is not None and stage.details is None)
     elif _projector is not None and stage.details is None and watch is None:
         return _projector(stage, record)
     else:
-        decoder = Decoder(stage.emit, record)
+        decoder = Decoder(stage.emit, record, stage)
     if watch is not None:
         from .leave import Departures
         decoder.departures = stage.departures = Departures(watch)
@@ -198,7 +200,7 @@ async def fetch(board, name, context, host=HOST, buffers=None, link=None):
         # in that case. A GET already sent may finish its bounded response.
         if not cfg["power"] or (alerts and cfg["disruptions"] != "On"):
             return
-        policy = "close" if single or name == link.last else "keep-alive"
+        policy = "close" if single or (link.retire and name == link.last) else "keep-alive"
         writer.write(("GET " + path + " HTTP/1.1\r\nHost: " + host +
                       "\r\nAccept-Encoding: identity\r\nConnection: " + policy + "\r\n\r\n").encode())
         link.gets += 1
@@ -232,9 +234,9 @@ async def fetch(board, name, context, host=HOST, buffers=None, link=None):
             await link.close()
 
 
-def buffers():
+def buffers(chunk=2048):
     # Reserve contiguous blocks once before the C3 heap fragments.
-    return bytearray(MAX_RECORD), memoryview(bytearray(2048))
+    return bytearray(MAX_RECORD), memoryview(bytearray(chunk))
 
 
 async def poll(board, context, host=HOST, online=None, once=False, scratch=None):
@@ -245,9 +247,17 @@ async def poll(board, context, host=HOST, online=None, once=False, scratch=None)
         scratch = buffers()
     interval = {"Fast": 1250, "Standard": 2500, "Slow": 5000}
     last_alert = None
-    while True:
-        link = _Link()
-        try:
+    # A new handshake needs a large contiguous native block on the C3.
+    # Keep a healthy stream across polls, but periodically renew it. Never
+    # change the request spacing or carry an unconsumed response forward.
+    link = _Link()
+    sweeps = 0
+    try:
+        while True:
+            sweeps += 1
+            link.opens = link.gets = 0
+            link.last = FEEDS[-1]
+            link.retire = once or sweeps >= _MAX_SWEEPS
             # Never start a second connection or a concurrent poller for alerts.
             # The optional snapshot gets a normal, rate-limited slot.
             for name in FEEDS + ("alerts",):
@@ -296,7 +306,11 @@ async def poll(board, context, host=HOST, online=None, once=False, scratch=None)
                 finally:
                     board.idle_link = None
             board.last_sweep = (link.opens, link.gets)
-        finally:
-            await link.close()
-        if once:
-            return
+            if once:
+                return
+            if link.retire:
+                # Also close if the scheduled last GET was skipped.
+                await link.close()
+                sweeps = 0
+    finally:
+        await link.close()

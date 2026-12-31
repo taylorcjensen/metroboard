@@ -243,7 +243,7 @@ class Batch:
         self.pending = []
         self.projected = 0
         self.unknown = self.future = self.count = 0
-        self.stamp = 0
+        self.header = self.stamp = 0
 
     def emit(self, route, stop, status, trip, date, timestamp, sequence, first):
         self.count += 1
@@ -256,18 +256,25 @@ class Batch:
             return
         # The v2 feeds contain scheduled trains shown as moving TO the
         # first stop. Wait for the feed's own clock, not the laptop clock.
+        flags = (ROUTES.index(route) << 2) | status
         if sequence == 1 and status == 2:
-            self.pending.append((len(self.entries), first))
+            if not self.header:
+                self.pending.append((len(self.entries), first))
+            elif not first or first > self.header:
+                # Avoid a pending tuple and boxed timestamp for every
+                # scheduled train when the feed clock is already known.
+                flags = 255
+                self.future += 1
         key = (index << 1) | (stop[-1] == "S")
         self.entries.append(key & 255)
         self.entries.append(key >> 8)
-        self.entries.append((ROUTES.index(route) << 2) | status)
+        self.entries.append(flags)
         if self.details is not None:
             self.details.append((trip, date, timestamp, sequence))
         return len(self.entries) - 3  # offset for an optional platform prediction
 
     def seal(self, stamp):
-        if not stamp or self.stamp:
+        if not stamp or self.stamp or (self.header and stamp != self.header):
             raise ValueError("invalid batch")
         self.stamp = stamp
         for offset, first in self.pending:

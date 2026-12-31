@@ -27,14 +27,16 @@ class Output(unittest.TestCase):
     def test_idf_pressure_and_fragmentation(self):
         from metro.runtime import _room_for_rmt
 
-        def room(free, largest):
+        def room(free, largest, receiving=False):
             esp = SimpleNamespace(HEAP_DATA=4, idf_heap_info=lambda cap: [
                 (10000, 5000, 2000, 0), (20000, free, largest, 0)])
-            return _room_for_rmt(esp)
+            return _room_for_rmt(esp, receiving)
 
         self.assertFalse(room(4000, 4000))
         self.assertFalse(room(10000, 2000))
         self.assertTrue(room(10000, 5600))
+        self.assertFalse(room(9000, 5600, True))
+        self.assertTrue(room(15000, 5600, True))
 
     def test_skip_equal_pwm_but_refresh_status_preview_and_wake(self):
         class Strip(SimpleNamespace):
