@@ -53,6 +53,16 @@ class ArrivalTests(unittest.TestCase):
         self.assertEqual(self.speed(20), 255)
         self.assertEqual(self.speed(41), 128)
 
+    def test_reuse_window_and_preserve_overlapping_pair(self):
+        # Put the prediction near the front of a long update, where the
+        # following vehicle would overwrite it in a shared record buffer.
+        for pad in (0, 2300, 3850):
+            first = update(prediction() + message(20, bytes(pad)))
+            second = train() if pad < 3850 else message(2, message(21, bytes(650)) + train()[2:])
+            with self.subTest(padding=pad):
+                batch = self.publish(first + second + train())
+                self.assertEqual(list(batch.eta), [NOW + 40, 0])
+
     def test_no_guessing(self):
         good = update(prediction())
         cases = [train(), good + train(0), good + train(4), good + train(stop=b'111S'),

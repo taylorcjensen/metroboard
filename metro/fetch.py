@@ -1,5 +1,6 @@
 """HTTPS fetches with verified peers, bounded input and atomic feed replacement."""
 import asyncio
+from errno import ENOMEM
 import gc
 import ssl
 import time
@@ -231,13 +232,17 @@ async def fetch(board, name, context, host=HOST, buffers=None, link=None):
             await link.close()
 
 
-async def poll(board, context, host=HOST, online=None, once=False):
+def buffers():
+    # Reserve contiguous blocks once before the C3 heap fragments.
+    return bytearray(MAX_RECORD), memoryview(bytearray(2048))
+
+
+async def poll(board, context, host=HOST, online=None, once=False, scratch=None):
     """Space GETs globally. Count successful downloads toward the interval."""
     board.live = True
-    # One request at a time. Reserve contiguous blocks once, before TLS and
-    # the live snapshots fragment the C3 heap. Never reuse parser state.
     gc.collect()
-    buffers = (bytearray(MAX_RECORD), memoryview(bytearray(2048)))
+    if scratch is None:
+        scratch = buffers()
     interval = {"Fast": 1250, "Standard": 2500, "Slow": 5000}
     last_alert = None
     while True:
@@ -271,11 +276,16 @@ async def poll(board, context, host=HOST, online=None, once=False):
                     gc.collect()  # leave room for a new TLS handshake
                 spent = 0
                 try:
-                    request = fetch(board, name, context, host, buffers, link=link)
+                    request = fetch(board, name, context, host, scratch, link=link)
                     spent = await asyncio.wait_for(request, 18) or 0
                 except Exception as exc:
                     # Do not store exception objects: they can retain a TLS socket.
-                    board.errors[name] = type(exc).__name__
+                    # mbedTLS allocation failure is reported as OSError
+                    # ENOMEM, unlike a failed Python heap allocation.
+                    if isinstance(exc, OSError) and exc.args and exc.args[0] == ENOMEM:
+                        board.errors[name] = "MemoryError"
+                    else:
+                        board.errors[name] = type(exc).__name__
                 # After errors, wait the whole interval. Never burst to catch up.
                 remaining = interval[board.control.values["cadence"]] - spent
                 if board.release_tls:

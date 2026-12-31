@@ -58,6 +58,14 @@ def load():
             except Exception:
                 sock.close()
                 raise
+        # Viper code uses ESP-IDF executable RAM, not the Python heap.
+        # Claim that RAM before the first heap split. Loading it afterwards
+        # can leave too little room for live TLS and RMT at the same time.
+        try:
+            from metro import c3
+            from metro import c3_gtfs
+        except (ImportError, ValueError, MemoryError):
+            pass  # runtime selects the available accelerators independently
         pad = bytearray(26000)
         import asyncio
         from metro.runtime import run

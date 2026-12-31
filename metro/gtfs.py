@@ -9,6 +9,10 @@ look like a complete message; also verify transport framing before commit.
 
 
 MAX_RECORD = 4096
+MAX_VEHICLES = 2048
+ROUTES = ("1", "2", "3", "4", "5", "6", "6X", "7", "7X", "A", "B", "C", "D",
+          "E", "F", "FX", "G", "H", "J", "L", "M", "N", "Q", "R", "W", "Z",
+          "FS", "GS", "SI")
 
 
 class _Invalid(ValueError):
@@ -261,11 +265,15 @@ class Decoder:
             elif self.key & 7 == 0:
                 self.key = 0
             else:
-                if self.key in (10, 18) and value > len(self.reader.buf):
-                    raise _Invalid('oversized feed record')
+                if self.key in (10, 18):
+                    self._reserve(value)
                 self.size = value
                 if not value:
                     self._complete()
+
+    def _reserve(self, size):
+        if size > len(self.reader.buf):
+            raise _Invalid('oversized feed record')
 
     def _complete(self):
         key, size = self.key, self.size

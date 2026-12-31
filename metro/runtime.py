@@ -6,8 +6,8 @@ import os
 import time
 
 from .atlas import Atlas
-from .core import Board, FEEDS, TICK_MASK
-from .fetch import poll, release_for_strip, trust, unix
+from .core import Board, CITY, Control, FEEDS, NORMAL, RANDOM, TICK_MASK, WAVE
+from .fetch import buffers, poll, release_for_strip, trust, unix
 from .panel import Panel, PINS, PIXELS, INDICATORS, DIM_FLOOR
 
 
@@ -69,7 +69,14 @@ async def settings(control):
                 print("NYC: could not save preferences")
 
 
-async def network_tasks(board, config):
+def _exhausted(board):
+    # Only a complete loss of live data to local allocation failures.
+    # A bad feed, DNS failure or ordinary network outage is not a reset.
+    return (board.control.values["power"] and not board.active and
+            all(board.errors.get(n) == "MemoryError" for n in FEEDS))
+
+
+async def network_tasks(board, config, scratch):
     import network
     import ntptime
     wlan = network.WLAN(network.WLAN.IF_STA)
@@ -80,10 +87,13 @@ async def network_tasks(board, config):
     ready = False
     feed_task = mqtt_task = None
     synced = 0
+    healthy = False
+    lost = None
     retry = 4
     while True:
         if not wlan.isconnected():
             ready = False
+            lost = None
             try:
                 wlan.connect(config["ssid"], config["password"])
             except OSError:
@@ -110,9 +120,23 @@ async def network_tasks(board, config):
                 continue
         if not feed_task:
             feed_task = asyncio.create_task(poll(board, context,
-                online=lambda: ready and wlan.isconnected()))
+                online=lambda: ready and wlan.isconnected(), scratch=scratch))
         if feed_task.done() or (mqtt_task and mqtt_task.done()):
             raise RuntimeError("network task stopped")
+        # Once this boot has delivered a full live map, allow one last
+        # resort for a fragmented native heap. Give the poller a further
+        # minute after expiry; never reboot just because Wi-Fi is down.
+        healthy = healthy or len(board.active) == len(FEEDS)
+        if healthy and _exhausted(board):
+            if lost is None:
+                lost = time.ticks_ms()
+                gc.collect()
+            elif time.ticks_diff(time.ticks_ms(), lost) >= 60000 and wlan.isconnected():
+                import machine
+                print("NYC: heap-reset 1")
+                machine.reset()
+        else:
+            lost = None
         await asyncio.sleep(3)
 
 
@@ -127,6 +151,30 @@ def _room_for_rmt(esp):
     return free >= 12000 and largest >= 4096
 
 
+def _release_modes(board):
+    # On the C3, keeping every mode visited since boot can force a new
+    # Python heap segment to consume the last contiguous TLS allocation.
+    # Only drop optional pure-Python modules. The in-flight decoder, if
+    # any, owns its cursors and keeps its code alive until commit or abort.
+    import metro
+    import sys
+    c, r = board.control, board.renderer
+    cfg = c.values
+    effect = board.scene_key[0]
+    art = effect not in CITY and effect not in (NORMAL, WAVE, 'Six Degrees', 'Journey', 'Heatmap')
+    if not art:
+        r.center = r.radius = None
+        r.paths = board.atlas.paths
+    for name, keep in (('art', art), ('city', effect in CITY),
+                       ('degrees', effect == 'Six Degrees'), ('journey', effect == 'Journey'),
+                       ('arrival', cfg['motion'] == 'Arrival'), ('quiet', r.quiet is not None),
+                       ('leave', c.watch is not None), ('disruptions', cfg['disruptions'] == 'On')):
+        if not keep and hasattr(metro, name):
+            sys.modules.pop('metro.' + name, None)
+            delattr(metro, name)
+    gc.collect()
+
+
 async def frames(board, panel, watchdog, configured):
     import sys
     esp = None
@@ -134,6 +182,7 @@ async def frames(board, panel, watchdog, configured):
         import esp32 as esp
         print("NYC: rmt", esp.RMT.bitstream_channel())
     deferred = held = 0
+    revision = -1
     log = time.ticks_ms()
     previous = log
     last_write = None
@@ -147,6 +196,9 @@ async def frames(board, panel, watchdog, configured):
         panel.buttons(now, board.control)
         stamp = unix()
         frame = board.draw(now, stamp, DIM_FLOOR)
+        if esp and revision != board.control.revision and board.control.values['power']:
+            revision = board.control.revision
+            _release_modes(board)
         max_draw = max(max_draw, time.ticks_diff(time.ticks_ms(), start))
         missing = len(board.active) != len(FEEDS)
         if board.control.values["disruptions"] == "On" and board.current_alerts(stamp) is None:
@@ -221,7 +273,7 @@ async def run():
             from . import lights, c3
             lights._c3 = c3
             print("NYC: accelerated 1")
-        except (ImportError, ValueError):
+        except (ImportError, ValueError, MemoryError):
             # Other MicroPython builds may not accept RV32IMC bytecode.
             print("NYC: accelerated 0")
     from neopixel import NeoPixel
@@ -232,10 +284,20 @@ async def run():
         atlas = Atlas(f)
     if atlas.size != PIXELS:
         raise ValueError("wrong panel")
-    board = Board(atlas)
     config = _read("local.json", {})
+    control = Control(atlas)
+    restore(control, config)
+    if config and sys.platform == "esp32":
+        # Cache the fixed launch before we reuse its routing space for the
+        # strip and HTTPS. Random origins must still be picked at launch.
+        gc.collect()
+        if atlas.network and control.values["origin"] != RANDOM:
+            control._launch()
+        atlas.compact("stations.dat")
+        gc.collect()
+    scratch = buffers() if config else None
+    board = Board(atlas, control=control)
     board.live = bool(config)
-    restore(board.control, config)
     if config and sys.platform == "esp32":
         # Load separately from the LED kernels: a device without space for
         # the optional parser still renders natively and uses Decoder.
@@ -255,10 +317,10 @@ async def run():
     # Collect transient decoding objects before waiting for a failed allocation.
     # Keep a contiguous region available for the next entity and TLS session.
     if hasattr(gc, "threshold"):
-        gc.threshold(min(16384, max(4096, gc.mem_free() // 3)))
+        gc.threshold(4096)
     watchdog = machine.WDT(timeout=60000)
     tasks = [frames(board, panel, watchdog, bool(config))]
     if config:
         tasks.append(settings(board.control))
-        tasks.append(network_tasks(board, config))
+        tasks.append(network_tasks(board, config, scratch))
     await asyncio.gather(*tasks)

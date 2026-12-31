@@ -8,7 +8,9 @@ class _Prediction(gtfs._Reader):
     # Keep only the preceding update, not a table of trips or stops. Decode
     # arrival events on demand once the vehicle tells us which stop to use.
     def __init__(self, batch):
-        super().__init__(None)
+        # Bind the cursor to a view of the decoder's window, not a second
+        # MAX_RECORD allocation on each TLS request.
+        self.buf = None
         self.batch = batch
         batch.eta = array('I')  # absolute Unix seconds per packed entry; 0 unknown
         self.identity = None
@@ -61,16 +63,26 @@ class Decoder(gtfs.Decoder):
         self.prediction = _Prediction(batch)
         super().__init__(self.prediction.emit, record)
 
+    def _reserve(self, size):
+        super()._reserve(size)
+        p = self.prediction
+        # The next entity normally fits before the saved update. On an
+        # oversized pair preserve just the occupied bytes before overwriting.
+        if p.identity and size + p.size > len(self.reader.buf):
+            p.buf = bytes(p.buf)
+
     def _complete(self):
         key, size = self.key, self.size
         super()._complete()
         if key == 18:
             p = self.prediction
-            p.identity = None
+            p.identity = p.buf = None
             if self.previous:
                 p.identity = self.previous[0]
                 p.size = size
-                p.view[:size] = self.reader.view[:size]
+                view = self.reader.view
+                p.buf = view[len(view) - size:]
+                p.buf[:] = view[:size]
 
 
 def speeds(board, unix, out):

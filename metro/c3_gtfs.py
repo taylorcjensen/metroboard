@@ -8,8 +8,7 @@ socket buffer, and never write through a pointer into the input.
 """
 import micropython
 
-from .core import ROUTES, MAX_VEHICLES
-from .gtfs import Decoder, MAX_RECORD
+from .gtfs import Decoder, MAX_RECORD, MAX_VEHICLES, ROUTES
 
 # Two bytes per service in the same order as Batch.emit.
 _CODES = b"".join((s + "\x00" if len(s) == 1 else s).encode() for s in ROUTES)

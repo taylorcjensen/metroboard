@@ -3,14 +3,11 @@
 import asyncio
 
 from . import lights, spotlight
+from .gtfs import MAX_VEHICLES, ROUTES
 from .lights import Renderer, DURATIONS
 from .wave import Wave, WAVE, RANDOM
 
-MAX_VEHICLES = 2048
 FEEDS = ("irt", "ace", "bdfm", "g", "jz", "nqrw", "l", "si")
-ROUTES = ("1", "2", "3", "4", "5", "6", "6X", "7", "7X", "A", "B", "C", "D",
-          "E", "F", "FX", "G", "H", "J", "L", "M", "N", "Q", "R", "W", "Z",
-          "FS", "GS", "SI")
 _CODES = bytes(2 * lights.PALETTE[route] for route in ROUTES)
 NORMAL = "Normal (Trains)"
 ALL = "All trains"
@@ -303,10 +300,10 @@ class Batch:
 
 class Board:
     """A complete feed replaces only its own partition. Expiry uses feed time."""
-    def __init__(self, atlas, inspect=False):
+    def __init__(self, atlas, inspect=False, control=None):
         self.atlas = atlas
         self.inspect = inspect
-        self.control = Control(atlas)
+        self.control = control if control is not None else Control(atlas)
         self.renderer = Renderer(atlas.xy, atlas.paths)
         self.live = False
         self.receiving = False

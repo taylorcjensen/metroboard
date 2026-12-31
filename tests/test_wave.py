@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from metro import broker, fetch
 from metro.atlas import Atlas
-from metro.core import Board, NORMAL
+from metro.core import Board, Control, NORMAL
 from metro.lights import PALETTE
 from metro.panel import PIXELS, INDICATORS, Panel
 from metro.wave import HOP, ORIGIN_HOLD, WAVE
@@ -22,7 +22,7 @@ from tools.local_atlas import load
 from tools.network import compile_network, transfer_rules
 
 
-def small(rules=None):
+def small_data(rules=None):
     # 111 and 112 share a bulb but not a station. The A and 3 share
     # 113. Changing lines there requires an explicit self-transfer.
     keys = ["111", "112", "113", "301"]
@@ -33,10 +33,56 @@ def small(rules=None):
     data += b"".join(struct.pack("<3sH", k.encode(), n)
                      for k, n in zip(keys, (1, 1, 2, 0)))
     data += struct.pack("<4H", 3, 0, 1, 2)
-    return Atlas(io.BytesIO(data + compile_network(keys, lines, edges, ())))
+    return data + compile_network(keys, lines, edges, ())
+
+
+def small(rules=None):
+    return Atlas(io.BytesIO(small_data(rules)))
 
 
 class Launch(unittest.TestCase):
+    def test_compact_map_reuses_launch_and_reads_new_routes_and_effects(self):
+        rules = {('112', '301'): 200, ('113', '301'): 200, ('113', '113'): 405}
+        reference = Board(small(rules))
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / 'stations.dat'
+            file.write_bytes(small_data(rules))
+            with file.open('rb') as stream:
+                atlas = Atlas(stream)
+            control = Control(atlas)
+            control._launch()
+            first = control.wave
+            atlas.compact(file)
+            compact = Board(atlas, control=control)
+            self.assertIs(compact.control, control)
+            self.assertEqual(compact.draw(0, 0), reference.draw(0, 0))
+            self.assertIs(control.wave, first)
+            for board in (compact, reference):
+                self.assertTrue(board.control.change('origin', '112'))
+                self.assertTrue(board.control.change('journey', 'List'))
+                self.assertTrue(board.control.change('pairs', '301>112'))
+            for effect in (WAVE, 'Six Degrees', 'Journey', 'Comets', 'Express', 'Home', 'Ripple', 'Rainbow', 'Aurora'):
+                for board in (compact, reference):
+                    self.assertTrue(board.control.change('effect', effect))
+                for t in (0, 770, 2210):
+                    self.assertEqual(compact.draw(t, 0), reference.draw(t, 0), effect)
+            self.assertEqual(control.wave.origin, '112')
+
+    def test_compact_table_partial_last_page_and_backward_walk(self):
+        from metro.atlas import _Words
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / 'words'
+            file.write_bytes(b'header' + struct.pack('<1027H', *range(1027)) + b'tail')
+            table = _Words(file, 6, 1027)
+            for i in (0, 510, 511, 512, 513, 1025, 1026, 1024, 1023, 1):
+                self.assertEqual(table[i], i)
+            for i in (-1, 1027):
+                with self.assertRaises(IndexError):
+                    table[i]
+            file.write_bytes(b'header')
+            with self.assertRaises(ValueError):
+                table[900]
+
     def test_transfer_requires_permission_even_at_same_parent(self):
         at, _ = small({}).network.arrivals(3)
         self.assertEqual(at[1], 65535)
@@ -138,7 +184,9 @@ class FeedConnections(unittest.IsolatedAsyncioTestCase):
         with patch.object(fetch, "FEEDS", ("irt", "si")), \
                 patch.object(asyncio, "open_connection", AsyncMock(return_value=peer)) as dial, \
                 patch.object(asyncio, "sleep", AsyncMock()):
-            await fetch.poll(b, None, once=True)
+            scratch = fetch.buffers()
+            with patch.object(fetch, 'buffers', side_effect=AssertionError('allocated twice')):
+                await fetch.poll(b, None, once=True, scratch=scratch)
         self.assertEqual(b.last_sweep, (1, 2))
         self.assertEqual(list(b.feeds), ["irt", "si"])
         self.assertFalse(b.errors)
@@ -147,6 +195,27 @@ class FeedConnections(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"Connection: keep-alive", first.args[0])
         self.assertIn(b"Connection: close", last.args[0])
         peer[1].wait_closed.assert_awaited_once()
+
+    async def test_native_memory_error_is_distinct_from_network_outage(self):
+        from errno import ENOMEM, ETIMEDOUT
+        from metro.core import FEEDS
+        from metro.runtime import _exhausted
+
+        b = Board(small())
+        with patch.object(asyncio, "sleep", AsyncMock()):
+            for error, exhausted in ((OSError(ETIMEDOUT), False), (OSError(), False),
+                                     (MemoryError(), True), (OSError(ENOMEM), True)):
+                with patch.object(asyncio, "open_connection", AsyncMock(side_effect=error)):
+                    await fetch.poll(b, None, once=True)
+                self.assertEqual(_exhausted(b), exhausted)
+        b.control.change("power", False)
+        self.assertFalse(_exhausted(b))
+        b.control.change("power", True)
+        b.active = (FEEDS[-1],)
+        self.assertFalse(_exhausted(b))
+        b.active = ()
+        b.errors[FEEDS[-1]] = "TimeoutError"
+        self.assertFalse(_exhausted(b))
 
     async def test_close_or_incomplete_response_never_reused(self):
         for response, valid in (
