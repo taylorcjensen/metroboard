@@ -79,7 +79,7 @@ def trains(rdr, dt, white, solid, rate_mode, changed):
                 phase += step
             rdr.dipping[i] = turn & 1
             dip = _WAVE[max(0, phase - 200) * 256 // (_PERIOD - 200)]
-            _put(buf, j, _COLORS[turn >> 1], 255 - (dip * 7 >> 3))
+            _put(buf, j, _COLORS[turn >> 1], 255 - dip)
         else:
             # Sample motion only at a turn boundary, including skipped
             # boundaries. Both ends of every color blend are peaks.
@@ -92,7 +92,7 @@ def trains(rdr, dt, white, solid, rate_mode, changed):
                 rdr.dipping[i] = turn & 1
             if tick < _DIP:
                 dip = _WAVE[tick * 256 // _DIP] if rdr.dipping[i] else 0
-                _put(buf, j, a, 255 - (dip * 7 >> 3))
+                _put(buf, j, a, 255 - dip)
             else:
                 b = _COLORS[turns[(slot + 1) % len(turns)] >> 1]
                 _blend(buf, j, a, b, _EASE[(tick - _DIP) * 255 // (_TURN - _DIP)])

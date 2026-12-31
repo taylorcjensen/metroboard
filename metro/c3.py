@@ -7,42 +7,27 @@ import micropython
 
 
 @micropython.viper
-def dim(frame, table):
+def fade(frame, level: int):
     buf = ptr8(frame)
-    lut = ptr8(table)
     for i in range(int(len(frame))):
-        buf[i] = lut[buf[i]]
+        buf[i] = (buf[i] * level + 127) // 255
 
 
 @micropython.viper
-def total(frame) -> int:
-    # Panel power budget is applied to the complete, already dimmed frame.
-    data = ptr8(frame)
-    result = 0
-    for i in range(int(len(frame))):
-        result += data[i]
-    return result
-
-
-@micropython.viper
-def scale_table(table, scale: int):
-    lut = ptr8(table)
-    for k in range(int(len(table))):
-        lut[k] = k * scale // 65280
-
-
-@micropython.viper
-def grb(frame, output, table) -> int:
+def grb(frame, output, limits, brightness: int) -> int:
+    # One output pass. Gain denominator = 255 (mix) * 255 (master).
     buf = ptr8(frame)
     dest = ptr8(output)
-    lut = ptr8(table)
+    r = int(limits[0]) * brightness
+    g = int(limits[1]) * brightness
+    b = int(limits[2]) * brightness
     j = 0
     n = int(len(frame))
     changed = 0
     while j < n:
-        green = lut[buf[j + 1]]
-        red = lut[buf[j]]
-        blue = lut[buf[j + 2]]
+        green = (buf[j + 1] * g + 32512) // 65025
+        red = (buf[j] * r + 32512) // 65025
+        blue = (buf[j + 2] * b + 32512) // 65025
         changed |= (dest[j] ^ green) | (dest[j + 1] ^ red) | (dest[j + 2] ^ blue)
         dest[j] = green
         dest[j + 1] = red
@@ -239,13 +224,13 @@ def trains(r, colors, curve, ease, timing, dt: int, flags: int):
                     phase += step
                 dipping[i] = moving
                 if phase > 200:
-                    level -= wave[(phase - 200) * 256 // (period - 200)] * 7 >> 3
+                    level -= wave[(phase - 200) * 256 // (period - 200)]
             else:
                 if boundary:
                     dipping[i] = turn & 1
                 if tick < pulse:
                     if dipping[i]:
-                        level -= wave[tick * 256 // pulse] * 7 >> 3
+                        level -= wave[tick * 256 // pulse]
                 else:
                     blend = smooth[(tick - pulse) * 255 // (span - pulse)]
             a = (turn >> 1) * 3
@@ -261,7 +246,7 @@ def trains(r, colors, curve, ease, timing, dt: int, flags: int):
                     buf[j + k] = (palette[a + k] * (255 - blend) + palette[b + k] * blend + 127) // 255
             else:
                 for k in range(3):
-                    buf[j + k] = palette[a + k] * level // 255
+                    buf[j + k] = (palette[a + k] * level + 127) // 255
         phases[i] = phase
         if fade:
             fade -= elapsed

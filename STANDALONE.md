@@ -48,7 +48,7 @@ The board computes the order locally. It uses the static service patterns and ex
 - **Service** selects all trains or one exact route. For example, `6` and `6X` are separate options. Direction uses the `N` or `S` platform suffix, not a compass heading.
 - **Spotlight** keeps one service in its line color and shows the other services in dim warm white. Direction still applies. For example, **Spotlight 3** keeps the 3 red. **Only 3** hides all other services. Select **Off** in Spotlight to restore your previous service and color settings. A new service selection cancels Spotlight.
 - **Service disruptions** adds amber lights to the train display. An amber light means that an active service alert names the stop. It does **not** mean that the stop is closed. The offline demo uses a simulated alert at 125 St (`A15`). Replay has no alerts.
-- **Line colors** and **Warm white** apply to trains when Spotlight is off. Effects have their own colors. Power and brightness apply to both.
+- **Line colors** and **Warm white** apply to trains when Spotlight is off. Effects have their own colors. Power and brightness apply to both. The simulator applies brightness to the mixed RGB values. The physical board uses its own channel maxima.
 - **Home**, **Express** and **Ripple** play once. The selector then returns to `Normal (Trains)`. **Constellation**, **Breathe**, **Rainbow**, **Comets** and **Aurora** repeat until another selection or a restart. A new selection interrupts the current effect.
 - The initial Home origin is example stop `225`, not a detected address. Select a station in the simulator to change the origin. Use `--home` when you build a provisioned device image.
 
@@ -75,7 +75,7 @@ A prediction can be available before a train starts. If its position is missing,
 
 | Mode | Train display |
 | --- | --- |
-| **Pulse** | A moving train on its own LED pulses once every 6 seconds. When it stops, the current pulse finishes at peak brightness. |
+| **Pulse** | A moving train on its own LED fades from peak brightness to black and back once every 6 seconds. When it stops, the current pulse finishes at peak brightness. |
 | **Organic** | Each LED has a repeatable pulse rate. Nearby lights drift out of phase. |
 | **Arrival** | The pulse speeds up during the last 120 seconds before a predicted arrival. Without a current prediction for the same trip, stop sequence and platform, it uses a 2.4-second cycle. |
 | **Quiet** | Positions fade over 1.2 seconds. Shared colors blend instead of taking turns. A highlighted service takes priority. Amber alert lights stay steady. |
@@ -143,7 +143,7 @@ For replay, put `irt.pb`, `ace.pb`, `bdfm.pb`, `g.pb`, `jz.pb`, `nqrw.pb`, `l.pb
 
 ## Build an application filesystem
 
-Use [MicroPython v1.25.0](https://github.com/micropython/micropython/tree/v1.25.0/mpy-cross) `mpy-cross` and `littlefs-python==0.19.2`. Python's default certificate store must contain Amazon Root CA 1. The builder checks the root fingerprint and compiles 31-bit MicroPython modules with `-O3` to save memory. `metro/c3.py` and `metro/c3_gtfs.py` target RV32IMC. The first module maps train reports to LEDs and handles pulses, shared colors, fades, brightness and GRB output. The second module decodes the common NYC feed layout. The driver compares the final channel values after applying the power limits. When these values and the rear indicators stay the same, it refreshes the strip once per second instead of sending every frame. The simulator uses the portable rendering path. The builder mounts a second copy of the filesystem and reads back each file.
+Use [MicroPython v1.25.0](https://github.com/micropython/micropython/tree/v1.25.0/mpy-cross) `mpy-cross` and `littlefs-python==0.19.2`. Python's default certificate store must contain Amazon Root CA 1. The builder checks the root fingerprint and compiles 31-bit MicroPython modules with `-O3` to save memory. `metro/c3.py` and `metro/c3_gtfs.py` target RV32IMC. The first module maps train reports to LEDs and handles pulses, shared colors, fades, brightness and GRB output. The second module decodes the common NYC feed layout. The driver compares the final channel values after it applies brightness. When these values and the rear indicators stay the same, it refreshes the strip once per second instead of sending every frame. The simulator uses the portable rendering path. The builder mounts a second copy of the filesystem and reads back each file.
 
 For an offline check, run:
 
@@ -167,11 +167,27 @@ The tool prompts for Wi-Fi credentials and an optional MQTT broker. Leave the br
 
 The target is the production NYC panel with a GRB strip on GPIO 0, 464 front LEDs and 13 rear indicators. The active-low buttons, from top to bottom, control color (GPIO 3), brightness (1), motion (4), feed cadence (5) and direction (6). When the display is off, the first press wakes it. A press shows the current settings on the rear indicators. The motion button cycles through Pulse, Organic, Arrival, Quiet and Solid. The two motion indicators group the first three modes as animated and the last two as steady. Use MQTT for Spotlight, service disruptions, Leave by, My Train, map effects and lists on the physical board. The device saves display preferences and lists after changes stop. It does not save an active effect or Heatmap history.
 
+### Brightness and LED output
+
+The rear button and Home Assistant change the same brightness setting. The rear indicator shows the nearest preset. Home Assistant can also select intermediate values. Power off blanks the strip and keeps the brightness setting.
+
+| Rear preset | Brightness | Maximum red | Maximum green | Maximum blue |
+|---|---:|---:|---:|---:|
+| Low | 64 | 15 | 14 | 15 |
+| Medium | 128 | 31 | 28 | 30 |
+| High | 255 | 61 | 56 | 59 |
+
+The renderer mixes colors, pulses, fades and overlays in the range 0–255. A stopped train has a pulse level of 255. A moving train can reach 0. The last step for each front LED is `round(mixed_channel × brightness × channel_max / 255²)`. The driver then sends the bytes in GRB order. For example, a 3 train uses RGB (255, 0, 0). At High, the red channel goes from 61 to 0 and back. At very low settings, a channel can round to zero.
+
+These maxima match the individual primary colors on the NYC TX1812 board with voltage code 35. They are not a rating for simultaneous full-map output. There is no minimum brightness or total PWM limiter. Use the [supplied 15 W adapter and cable](https://downloads.designrules.co/metroboard-docs/manual.pdf) for operation. Check current draw before using dense, multicolor effects at High. Do not assume that a computer USB port can supply the operating current.
+
+### Device operation
+
 On a provisioned board, startup reserves two unconnected TLS buffers and loads the native LED renderer before the MicroPython heap grows. If MQTT is enabled, the board also reserves space for certificate processing. It releases these reservations before it starts network requests. With MQTT enabled, the board uses the portable train decoder to leave memory for the broker connection, HTTPS and the LED driver. This does not change the feed URLs or the freshness limit. The board computes the startup wave for a fixed origin. With MQTT, it keeps the schedule for replay. Without MQTT, it releases the schedule after the wave. For later route calculations, it reads sections of the validated station file from flash. It reserves the feed buffers before it creates the renderer. When you change modes, the board releases code and buffers it no longer needs. The device synchronizes its clock before it starts verified HTTPS.
 
 If the board previously had all eight feeds, it can restart to recover from persistent memory allocation failures. All eight feeds must have expired, and all eight must report memory errors for another minute with Wi-Fi connected and the display on. `NYC: heap-reset 1` identifies this restart. It clears Heatmap history and the active effect, not saved preferences. An ordinary network outage does not trigger this restart.
 
-The C3 uses hardware timing on RMT channel 0. Software timing can [stretch the first pulse](https://github.com/micropython/micropython/issues/10554#issuecomment-2332296283) and light the green channel of LED 0 (Pelham Bay Park) even when the buffer says black. When native memory is low, the device holds the previous frame and retries instead of switching to software timing. `NYC: deferred` counts frames deferred for memory pressure. `NYC: held` counts intentional repeats skipped while the LEDs already show the requested values. `NYC: first-rgb` reports the requested color, not a measurement of the LED. DNS and clock synchronization can briefly block MicroPython. The hardware output limits channel values and total front-panel PWM. These limits are not electrical measurements. Verify brightness, current, frame gaps and available memory on the actual panel before unattended use.
+The C3 uses hardware timing on RMT channel 0. Software timing can [stretch the first pulse](https://github.com/micropython/micropython/issues/10554#issuecomment-2332296283) and light the green channel of LED 0 (Pelham Bay Park) even when the buffer says black. When native memory is low, the device holds the previous frame and retries instead of switching to software timing. `NYC: deferred` counts frames deferred for memory pressure. `NYC: held` counts intentional repeats skipped while the LEDs already show the requested values. `NYC: first-rgb` reports the requested color, not a measurement of the LED. DNS and clock synchronization can briefly block MicroPython. Verify brightness, current, frame gaps and available memory on the actual panel before unattended use.
 
 On USB, `NYC: accelerated 1` confirms that the native LED module loaded. On a provisioned board, `NYC: decoder 1` confirms that the native feed decoder loaded. `NYC: decoder 0` means the board will use the portable decoder. This is normal with MQTT enabled. `NYC: projected` reports the number of vehicle reports decoded by the native path, then the total number of vehicle reports in the current feeds. These counts include trains that have not departed. With MQTT enabled, `NYC: memory` reports the allocated MicroPython heap, the available native data memory and the largest available native block, in bytes.
 

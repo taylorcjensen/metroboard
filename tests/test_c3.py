@@ -71,6 +71,52 @@ class Output(unittest.TestCase):
             cfg["power"] = True
             self.assertTrue(p.show(bytes(len(frame)), cfg, 6030))
 
+    def test_final_master_for_all_channel_and_slider_values(self):
+        # Full density must not change the gain. Check GRB against an
+        # independent floating-point reference, including non-preset settings.
+        frame = bytes(v for k in range(PIXELS) for v in (k % 256, 255 - k % 256, k * 17 % 256))
+        for kernel in (None, kernels()):
+            strip = SimpleNamespace(buf=bytearray((PIXELS + INDICATORS) * 3), write=lambda: None)
+            p = Panel(strip, [None] * 5)
+            with patch.object(lights, "_c3", kernel):
+                for value in range(256):
+                    p.show(frame, {"power": True, "brightness": value}, value)
+                    for src, dest, limit in ((0, 1, 61), (1, 0, 56), (2, 2, 59)):
+                        expected = bytes(round(channel / 255 * (value / 255) * limit)
+                                         for channel in frame[src::3])
+                        self.assertEqual(strip.buf[dest:len(frame):3], expected, (value, src))
+
+    def test_pulse_and_nyc_high_colors_at_the_strip(self):
+        # One moving red train and stationary examples of each factory hue.
+        routes = ("3", "4", "7", "A", "D", "G", "J", "L", "N", "SI")
+        high = ((61, 0, 0), (0, 56, 0), (13, 0, 48), (0, 0, 59), (54, 7, 0),
+                (30, 31, 0), (18, 3, 0), (30, 21, 10), (46, 15, 0), (10, 22, 30))
+        for kernel in (None, kernels()):
+            strip = SimpleNamespace(buf=bytearray((PIXELS + INDICATORS) * 3), write=lambda: None)
+            p = Panel(strip, [None] * 5)
+            cfg = dict(power=True, brightness=255, color="Line colors", motion="Pulse",
+                       home=0, effect="Normal (Trains)")
+            with patch.object(lights, "_c3", kernel):
+                r = lights.Renderer(bytes(PIXELS * 2), [])
+                r.update([(0, "3", True)] + [(i, route, False) for i, route in enumerate(routes, 1)])
+                def output(t):
+                    frame = r.draw(t, cfg, t)
+                    p.show(frame, cfg, t)
+                    self.assertEqual(frame[1:3], bytes(2))
+                    self.assertEqual(strip.buf[1], round(frame[0] * cfg["brightness"] * 61 / 255**2))
+                    return strip.buf[1]
+                output(0)
+                self.assertEqual(output(300), 61)
+                self.assertEqual(strip.buf[3:3+3*len(high)], bytes(v for red, green, blue in high
+                                                                  for v in (green, red, blue)))
+                descent = [output(t) for t in range(300, 3551, 10)]
+                self.assertEqual(descent, sorted(descent, reverse=True))
+                self.assertEqual(set(descent), set(range(62)))
+                self.assertEqual(strip.buf[3:6], bytes((0, 61, 0)))
+                cfg["brightness"] = 128
+                self.assertEqual(output(3550), 0)
+                self.assertEqual(output(6300), 31)
+
     def test_first_pixel_follows_white_and_blackout(self):
         strip = SimpleNamespace(buf=bytearray((PIXELS + INDICATORS) * 3), write=lambda: None)
         p = Panel(strip, [None] * 5)
@@ -172,7 +218,7 @@ class FastPath(unittest.TestCase):
                 now = (now + dt) & lights._MASK
                 for r, p, kernel in zip((plain, native), panels, (None, fast)):
                     with patch.object(lights, "_c3", kernel):
-                        p.show(r.draw(now, config, now, 32), config, now)
+                        p.show(r.draw(now, config, now), config, now)
                 self.assertEqual(plain.frame, native.frame)
                 self.assertEqual(plain.phase, native.phase)
                 self.assertEqual(plain.dipping, native.dipping)

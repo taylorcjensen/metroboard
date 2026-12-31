@@ -8,7 +8,7 @@ import time
 from .atlas import Atlas
 from .core import Board, CITY, Control, FEEDS, NORMAL, RANDOM, TICK_MASK, WAVE
 from .fetch import buffers, poll, release_for_strip, trust, unix
-from .panel import Panel, PINS, PIXELS, INDICATORS, DIM_FLOOR
+from .panel import Panel, PINS, PIXELS, INDICATORS
 from .wave import HOP
 
 
@@ -216,7 +216,7 @@ async def frames(board, panel, watchdog, configured):
         _pace_wave(board.control, previous & TICK_MASK, dt, blocked is not None)
         previous = start
         stamp = unix()
-        frame = board.draw(now, stamp, DIM_FLOOR)
+        frame = board.draw(now, stamp)
         if esp and revision != board.control.revision and board.control.values['power']:
             revision = board.control.revision
             # Without remote control no further wave can be requested

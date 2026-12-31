@@ -1,6 +1,6 @@
 """Live light scores. Read the projected train masks, never poll a second feed."""
 
-from .lights import _EASE, _HEADS, _HOLDS, _WAVE, _WHITE_BIT, _put
+from .lights import _COLORS, _EASE, _HOLDS, _WAVE, _WHITE_BIT, _put
 
 # Actual line colors only. In Spotlight, dim background trains do not play.
 _LINES = _WHITE_BIT - 1
@@ -70,7 +70,7 @@ class City:
                     best, color = levels[hue], hue
                 hue += 1
                 mask >>= 2
-            _put(frame, j, _HEADS[color], best)
+            _put(frame, j, _COLORS[color], best)
 
     def _curtains(self, frame, ms):
         xy, columns, wave = self.xy, self.columns, _WAVE

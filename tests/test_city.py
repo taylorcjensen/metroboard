@@ -9,6 +9,7 @@ from test_arrival import NOW
 from test_c3 import kernels
 from test_standalone import atlas, row
 from test_wave import small
+from tools.simulate import preview
 
 
 def city():
@@ -65,7 +66,10 @@ class LiveEffects(unittest.TestCase):
                         lit = bytes(b.draw(710, NOW))
                         self.assertNotEqual(lit[:12], first[:12])
                         c.change("brightness", 120)
-                        self.assertEqual(b.draw(710, NOW), bytes((v*120+127)//255 for v in lit))
+                        mixed = b.draw(710, NOW)
+                        self.assertEqual(mixed, lit)  # no master gain baked into the scene
+                        self.assertEqual(preview(mixed, c.values["brightness"]),
+                                         bytes((v*120+127)//255 for v in lit))
                         c.change("route", "A")
                         c.change("direction", "Northbound")
                         self.assertFalse(any(b.draw(1800, NOW)))

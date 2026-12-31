@@ -21,6 +21,11 @@ def _tick():
     return time.monotonic_ns() // 1_000_000
 
 
+def preview(frame, brightness):
+    """A screen has full-scale RGB channels, not the panel's GRB calibration."""
+    return bytes((v * brightness + 127) // 255 for v in frame)
+
+
 class Simulator:
     def __init__(self, folder=DEFAULT, replay=None, demo=False, origin=None):
         atlas, _, panel = load(folder)
@@ -147,7 +152,8 @@ class Simulator:
             elif self.replay and watch and watch != self.loaded_watch:
                 self._recording(watch[0], watch)
             self.loaded_watch = watch
-        self.frame = bytes(self.board.draw(ms, self.frozen or unix()))
+        frame = self.board.draw(ms, self.frozen or unix())
+        self.frame = preview(frame, self.board.control.values["brightness"])
 
     async def animate(self):
         # The first viewer sees the origin even if the server started hours ago.

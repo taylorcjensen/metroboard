@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from metro.atlas import Atlas
 from metro.journey import Journey, _START, _WALK
-from metro.lights import PALETTE, _HEADS
+from metro.lights import PALETTE, _COLORS
 from metro.wave import HOP
 from tools.local_atlas import load
 from tools.network import compile_network
@@ -37,7 +37,7 @@ class Trips(unittest.TestCase):
         j = Journey(atlas, (('101', '105'),), False)
         frame = bytearray([255] * 12)
         j.draw(frame, 0)
-        self.assertEqual(frame, bytes(_HEADS[PALETTE['1']]) + bytes(9))
+        self.assertEqual(frame, bytes(_COLORS[PALETTE['1']]) + bytes(9))
         j.draw(frame, _START + HOP)
         self.assertEqual(frame[3:6], b'\xff' * 3)
         j.draw(frame, _START + HOP + 200)
@@ -46,7 +46,7 @@ class Trips(unittest.TestCase):
         self.assertTrue(frame[0] and frame[6] and not frame[9])
         self.assertEqual(frame[6], frame[7])
         j.draw(frame, _START + 3 * HOP + 400 + 1350)
-        self.assertEqual(frame[9:], bytes(_HEADS[PALETTE['A']]))
+        self.assertEqual(frame[9:], bytes(_COLORS[PALETTE['A']]))
         j.draw(frame, j.duration)
         self.assertFalse(any(frame[3:]))
 

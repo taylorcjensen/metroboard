@@ -1,7 +1,7 @@
 """Select exact services before trains sharing a line color are merged."""
 
-# Keep the red channel visible even at the panel's minimum steady brightness.
-DIM_WARM = (104, 64, 32)
+# NYC Low warm white in the same logical RGB space as the line colors.
+DIM_WARM = (50, 23, 4)
 
 
 def selected(settings):

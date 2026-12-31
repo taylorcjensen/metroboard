@@ -2,6 +2,7 @@ import unittest
 from array import array
 
 from metro.lights import DURATIONS, Renderer
+from tools.simulate import preview
 
 
 NORMAL = 'Normal (Trains)'
@@ -17,7 +18,7 @@ class LightsTest(unittest.TestCase):
 
     def draw(self, t, **settings):
         self.settings.update(settings)
-        return bytes(self.renderer.draw(t, self.settings, t))
+        return preview(self.renderer.draw(t, self.settings, t), self.settings["brightness"])
 
     def pixel(self, t, **settings):
         return tuple(self.draw(t, **settings)[:3])
@@ -32,7 +33,7 @@ class LightsTest(unittest.TestCase):
         r.update([(0, 'E', False)])
         bottom = self.pixel(3250)
         self.assertLess(bottom[2], falling[2])
-        self.assertEqual(bottom[2], 32)  # same deep dip, even as the train stops
+        self.assertEqual(bottom, (0, 0, 0))  # finish the full dip even as the train stops
         self.assertEqual(self.pixel(6000), peak)
         self.assertEqual(self.pixel(10500), peak)
         r.update([(0, 'C', True)])
@@ -56,7 +57,7 @@ class LightsTest(unittest.TestCase):
         self.assertGreater(blend[2], red[2])
         self.pixel(8300)
         r.update([(0, '1', False), (0, 'A', False)])
-        self.assertEqual(self.pixel(9800)[2], 32)
+        self.assertEqual(self.pixel(9800), (0, 0, 0))
         self.assertEqual(self.pixel(12300), blue)
         self.assertEqual(self.pixel(14300), red)
         self.assertEqual(self.pixel(23800), blue)

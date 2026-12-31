@@ -420,7 +420,8 @@ class Board:
             self.renderer.scene = City(self.renderer, effect)
         self.scene_key = (effect, c.restart)
 
-    def draw(self, ms, unix, floor=0):
+    def draw(self, ms, unix):
+        """Return the mixed frame before the display's brightness control."""
         control = self.control
         if not control.values["power"]:
             return self.renderer.blank()
@@ -444,5 +445,5 @@ class Board:
         else:
             r.speeds = None
         r.alerts = self.current_alerts(unix) if effect == NORMAL else None
-        return self.renderer.draw(ms & TICK_MASK, control.values, elapsed, floor,
+        return self.renderer.draw(ms & TICK_MASK, control.values, elapsed,
                                   control.wave, control.resume)

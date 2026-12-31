@@ -43,7 +43,7 @@ class PulseRates(unittest.TestCase):
         self.assertEqual(self.step(31), self.peak)
         self.assertEqual(list(self.r.phase), [0] * 16)  # exactly one 6 s pulse
         self.assertFalse(any(self.r.fraction))
-        self.assertEqual(self.step(3250)[0], 32)
+        self.assertEqual(self.step(3250), bytes(len(self.peak)))
         self.assertEqual(self.step(2750), self.peak)
 
     def test_batch_drifts_despite_refresh_and_frame_jitter(self):

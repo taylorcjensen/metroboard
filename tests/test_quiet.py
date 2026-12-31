@@ -20,7 +20,7 @@ class QuietTest(unittest.TestCase):
         self.r.update([(0, '1', True)])
         self.assertEqual(self.draw(9999), bytes(6))
         red = self.draw(1200)[:3]
-        self.assertEqual(red, bytes((255, 8, 4)))
+        self.assertEqual(red, bytes((255, 0, 0)))
         self.r.update([(1, '1', True)])
         self.assertEqual(self.draw(9999), red + bytes(3))
         early = self.draw(300)
@@ -38,7 +38,7 @@ class QuietTest(unittest.TestCase):
         self.r.update([(0, 'A', True), (0, '1', True), (0, 'E', False)])
         self.draw(0)
         mixed = self.draw(1200)
-        self.assertEqual(mixed[:3], bytes((127, 35, 129)))
+        self.assertEqual(mixed[:3], bytes((128, 0, 128)))
         self.r.update([(0, '2', False), (0, 'A', False)])
         for dt in (1300, 1500, 2800, 5000):
             self.assertEqual(self.draw(dt), mixed)
@@ -60,7 +60,7 @@ class QuietTest(unittest.TestCase):
         self.r.wanted[0] |= _WHITE_BIT
         self.r.wanted[1] = _WHITE_BIT << 1
         self.draw(0)
-        expected = bytes((0, 62, 255, 104, 64, 32))
+        expected = bytes((0, 0, 255, 50, 23, 4))
         self.assertEqual(self.draw(1200), expected)
         self.assertEqual(self.draw(3000), expected)
 
@@ -82,7 +82,7 @@ class QuietTest(unittest.TestCase):
         self.r._trains(400, self.settings)
         self.settings['motion'] = 'Quiet'
         self.q = Quiet(self.r)
-        self.assertEqual(self.draw(0), bytes((0, 0, 0, 0, 62, 255)))
+        self.assertEqual(self.draw(0), bytes((0, 0, 0, 0, 0, 255)))
         self.r.masks = array('I', (1, 2))
         self.q.exit(self.r)
         self.assertEqual(list(self.r.masks), [0, 0])

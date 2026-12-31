@@ -11,15 +11,15 @@ DURATIONS = {"Home": 4800, "Express": 5600, "Ripple": 5200}
 # One pair of bits per hue: hold, then dip. Keep all masks in small ints.
 _GROUPS = ("1 2 3", "4 5 6 6X", "7 7X", "A C E", "B D F FX M", "G",
            "J Z", "L", "N Q R W", "S GS FS H", "SI SIR")
-_WARM = (255, 155, 76)
+# Linear 0..255 mixer values. NYC High colors normalized by the channel
+# maxima in panel.RGB_MAX. The standalone shuttle group keeps its neutral gray.
+_WARM = (188, 68, 4)
 _c3 = None
-_COLORS = ((255, 8, 4), (0, 195, 60), (196, 12, 203), (0, 62, 255),
-           (255, 62, 0), (125, 230, 12), (150, 48, 9), (154, 180, 194),
-           (255, 182, 0), (110, 110, 110), (0, 119, 244), _WARM, spotlight.DIM_WARM)
+_COLORS = ((255, 0, 0), (0, 255, 0), (54, 0, 207), (0, 0, 255),
+           (226, 32, 0), (125, 141, 0), (75, 14, 0), (125, 96, 43),
+           (192, 68, 0), (110, 110, 110), (42, 100, 130), _WARM, spotlight.DIM_WARM)
 _RGB = bytes(c for rgb in _COLORS for c in rgb)
 PALETTE = {route: i for i, group in enumerate(_GROUPS) for route in group.split()}
-# Keep even the gray and brown branches visible on a current-limited panel.
-_HEADS = tuple(tuple(v * 255 // max(c) for v in c) for c in _COLORS)
 DIM_TURN = 2 * (len(_GROUPS) + 1)  # after full warm white
 _HOLDS = sum(1 << (2 * i) for i in range(len(_COLORS)))
 _WHITE_BIT = 1 << (2 * len(_GROUPS))
@@ -40,9 +40,9 @@ _WAVE = bytes(_EASE[2 * min(i, 256 - i) - (i == 128)] for i in range(256))
 
 
 def _put(buf, j, rgb, level):
-    buf[j] = rgb[0] * level // 255
-    buf[j + 1] = rgb[1] * level // 255
-    buf[j + 2] = rgb[2] * level // 255
+    buf[j] = (rgb[0] * level + 127) // 255
+    buf[j + 1] = (rgb[1] * level + 127) // 255
+    buf[j + 2] = (rgb[2] * level + 127) // 255
 
 
 def _blend(buf, j, a, b, w):
@@ -69,8 +69,6 @@ class Renderer:
         self.speeds = None  # optional Arrival bytearray, one rate per LED
         self.radius = None
         self.center = None
-        self.dimmer = bytearray(256)
-        self.brightness = None
         self.last = 0
         self.in_effect = False
         self.scene = self.alerts = self.quiet = self.countdown = None
@@ -137,7 +135,7 @@ class Renderer:
             if age < 0:
                 buf[j] = buf[j+1] = buf[j+2] = 0
                 continue
-            rgb = _HEADS[wave.hue[i]]
+            rgb = _COLORS[wave.hue[i]]
             if age < 110 and when:
                 level = _EASE[age * 255 // 110]
             elif age < 210:
@@ -148,26 +146,22 @@ class Renderer:
                 _put(buf, j, rgb, level)
             else:
                 for k in range(3):
-                    base = rgb[k] * level // 255
+                    base = (rgb[k] * level + 127) // 255
                     buf[j+k] = base + ((buf[j+k] - base) * mix + 127) // 255
 
-    def draw(self, now_ms, settings, effect_ms, floor=0, wave=None, resume=None):
-        """Return the same mutable RGB buffer each frame. Caller owns selection."""
+    def draw(self, now_ms, settings, effect_ms, wave=None, resume=None):
+        """Mix RGB at full resolution. The output device applies brightness."""
         buf = self.frame
         effect = settings['effect']
         if not settings['power']:
             return self.blank()
         self.dark = False
-        brightness = settings['brightness']
+        fade = 255
         spread = effect == WAVE
         age = effect_ms
         if spread and age >= wave.full:
             effect = resume
             effect_ms = age - wave.duration
-        # Map the physical slider before pulsing and one-shot fades. Otherwise
-        # low settings quantize every channel to zero on a current-limited strip.
-        if floor and brightness:
-            brightness = floor + (255 - floor) * brightness // 255
         if effect == WAVE:
             self.in_effect = True
         elif effect == 'Normal (Trains)':
@@ -180,7 +174,7 @@ class Renderer:
                 from .disruptions import overlay
                 overlay(buf, self.alerts, now_ms, settings["motion"] == "Quiet")
             # Reserve the entire rail only in Trains, after alerts and before
-            # the global dimmer and current limit. Never modify train history.
+            # output scaling. Never modify train history.
             if self.countdown is not None and not spread and settings["leave_by"]:
                 self.countdown.draw(buf, settings, now_ms)
         elif self.scene is not None:
@@ -190,20 +184,15 @@ class Renderer:
             self.in_effect = True
             duration = DURATIONS.get(effect)
             if duration:
-                brightness = brightness * _EASE[min(255, max(0, duration - effect_ms) // 2)] // 255
+                fade = _EASE[min(255, max(0, duration - effect_ms) // 2)]
             from .art import draw
             draw(self, effect, settings['home'], effect_ms)
         if spread:
             self._spread(wave, age)
-        if brightness != 255:
-            lut = self.dimmer
-            if self.brightness != brightness:
-                for k in range(256):
-                    lut[k] = (k * brightness + 127) // 255
-                self.brightness = brightness
+        if fade != 255:
             if _c3:
-                _c3.dim(buf, lut)
+                _c3.fade(buf, fade)
             else:
                 for k in range(len(buf)):
-                    buf[k] = lut[buf[k]]
+                    buf[k] = (buf[k] * fade + 127) // 255
         return buf

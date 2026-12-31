@@ -5,11 +5,11 @@ import struct
 import unittest
 
 from metro.atlas import Atlas
-from metro.core import Board, NORMAL, ROUTES, TICK_MASK
+from metro.core import Board, NORMAL, TICK_MASK
 from metro.fetch import response
 from metro.gtfs import Decoder
 from metro.lights import DURATIONS
-from metro.panel import BUDGET, CHANNEL, DIM_FLOOR, Panel, PIXELS, INDICATORS
+from metro.panel import Panel, PIXELS, INDICATORS
 
 
 def atlas():
@@ -159,31 +159,37 @@ class PanelTests(unittest.TestCase):
         self.assertTrue(c.values["power"])
         self.assertEqual(c.values["brightness"], 180)
 
-    def test_grb_budget_and_rear_status(self):
+    def test_rear_presets_share_slider_and_show_nearest_indicator(self):
         c, p = self.b.control, self.panel
-        frame = bytearray(3 * PIXELS)
-        frame[0] = 255
-        p.show(frame, c.values, 0, 1)
-        self.assertEqual(p.strip.buf[:3], bytes((0, CHANNEL, 0)))
-        self.assertEqual(p.strip.buf[len(frame) + 2], 9)
-        for value in (0, 45, 115, 255):
-            p.show(bytes([value]) * len(frame), c.values, 1)
-            self.assertLessEqual(sum(p.strip.buf), BUDGET)
-            self.assertLessEqual(max(p.strip.buf), CHANNEL)
+        c.change("brightness", 180)  # between presets, closest to Medium
+        frame = bytes([255]) * (3 * PIXELS)
+        pin = p.pins[1]
+        for n, (level, grb, socket) in enumerate(((255, (56, 61, 59), 2),
+                                                  (64, (14, 15, 15), 0),
+                                                  (128, (28, 31, 30), 1))):
+            now = n * 500
+            pin.state = 0
+            p.buttons(now, c)
+            p.buttons(now + 50, c)
+            self.assertEqual(c.values["brightness"], level)
+            p.show(frame, c.values, now + 60)
+            self.assertEqual(p.strip.buf[:len(frame)], bytes(grb) * PIXELS)
+            start = len(frame) + 3 * 2
+            self.assertEqual(p.strip.buf[start:start+9:3], bytes(5 if i == socket else 0
+                                                                  for i in range(3)))
+            pin.state = 1
+            p.buttons(now + 100, c)
+            p.buttons(now + 150, c)
 
-    def test_lowest_slider_preserves_all_steady_hues_but_off_is_dark(self):
-        b, p = self.b, self.panel
-        c = b.control
+    def test_front_brightness_does_not_affect_status_or_blackout(self):
+        c, p = self.b.control, self.panel
+        frame = bytes([255]) * (3 * PIXELS)
         c.change("brightness", 1)
-        for route in ROUTES:
-            part = b.stage()
-            row(part, route, "111N", 1)
-            b.commit("irt", part, 100, 100)
-            b.draw(0, 100, DIM_FLOOR)
-            p.show(b.draw(300, 100, DIM_FLOOR), c.values, 300)
-            self.assertTrue(any(p.strip.buf[:3]), route)
+        p.show(frame, c.values, 0, 1)
+        self.assertFalse(any(p.strip.buf[:len(frame)]))
+        self.assertEqual(p.strip.buf[len(frame) + 2], 9)
         c.change("power", False)
-        p.show(b.draw(400, 100, DIM_FLOOR), c.values, 400, 2)
+        p.show(frame, c.values, 400, 2)
         self.assertFalse(any(p.strip.buf))
 
 
