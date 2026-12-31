@@ -1,6 +1,6 @@
 """Simulator and non-Viper train rendering. Not imported on the native path."""
 from .lights import (_COLORS, _DIP, _EASE, _ENTER, _FADE, _HOLDS, _PERIOD, _TURN,
-                     _WAVE, _WHITE_BIT, _blend, _put)
+                     _PULSE, _WAVE, _WHITE_BIT, _blend, _put)
 
 
 def _index(rdr, white, solid):
@@ -39,6 +39,7 @@ def trains(rdr, dt, white, solid, rate_mode, changed):
         _index(rdr, white, solid)
     buf, src = rdr.train, rdr.source
     fades = rdr.fade
+    shape = 2 if rate_mode == 3 else 1
     for i, turns in enumerate(rdr.turns):
         fade = fades[i]
         if not fade and not turns:
@@ -63,22 +64,28 @@ def trains(rdr, dt, white, solid, rate_mode, changed):
         elif len(turns) == 1:
             turn = turns[0]
             if turn & 1:
-                if phase or rdr.dipping[i]:
-                    if rate_mode == 1 or rate_mode == 2:
-                        # Scatter adjacent LEDs across stable, mostly slow rates.
-                        # Reduce long gaps before multiplying (32-bit Viper).
-                        rate = rdr.speeds[i] if rate_mode == 2 else 72 + ((i * 40503 >> 10) & 63)
-                        scaled = (step % (_PERIOD * 128)) * rate + rdr.fraction[i]
-                        rdr.fraction[i] = scaled & 127
-                        step = scaled >> 7
-                    phase = (phase + step) % _PERIOD
-            elif phase <= 200 or phase + step >= _PERIOD:
-                rdr.fraction[i] = 0
+                if not phase and not rdr.dipping[i]:
+                    step = 0  # a new departure starts at peak
+                elif rate_mode == 1 or rate_mode == 2:
+                    # Scatter adjacent LEDs across stable, mostly slow rates.
+                    # Reduce long gaps before multiplying (32-bit Viper).
+                    rate = rdr.speeds[i] if rate_mode == 2 else 72 + ((i * 40503 >> 10) & 63)
+                    scaled = (step % (_PERIOD * 128)) * rate + rdr.fraction[i]
+                    rdr.fraction[i] = scaled & 127
+                    step = scaled >> 7
+                # Switching motions must not change the curve halfway through a dip.
+                if not phase or phase + step >= _PERIOD:
+                    rdr.dipping[i] = shape
+                phase = (phase + step) % _PERIOD
+            elif not phase or phase + step >= _PERIOD or (rdr.dipping[i] != 2 and phase <= 200):
+                rdr.fraction[i] = rdr.dipping[i] = 0
                 phase = 0
             else:
                 phase += step
-            rdr.dipping[i] = turn & 1
-            dip = _WAVE[max(0, phase - 200) * 256 // (_PERIOD - 200)]
+            if rdr.dipping[i] == 2:
+                dip = _PULSE[phase * 256 // _PERIOD]
+            else:
+                dip = _WAVE[max(0, phase - 200) * 256 // (_PERIOD - 200)]
             _put(buf, j, _COLORS[turn >> 1], 255 - dip)
         else:
             # Sample motion only at a turn boundary, including skipped
@@ -89,9 +96,10 @@ def trains(rdr, dt, white, solid, rate_mode, changed):
             turn = turns[slot]
             a = _COLORS[turn >> 1]
             if boundary:
-                rdr.dipping[i] = turn & 1
+                rdr.dipping[i] = shape if turn & 1 else 0
             if tick < _DIP:
-                dip = _WAVE[tick * 256 // _DIP] if rdr.dipping[i] else 0
+                curve = _PULSE if rdr.dipping[i] == 2 else _WAVE
+                dip = curve[tick * 256 // _DIP] if rdr.dipping[i] else 0
                 _put(buf, j, a, 255 - dip)
             else:
                 b = _COLORS[turns[(slot + 1) % len(turns)] >> 1]

@@ -75,7 +75,7 @@ A prediction can be available before a train starts. If its position is missing,
 
 | Mode | Train display |
 | --- | --- |
-| **Pulse** | A moving train on its own LED fades from peak brightness to black and back once every 6 seconds. When it stops, the current pulse finishes at peak brightness. |
+| **Pulse** | A moving train on its own LED fades to black over 3 seconds and back to peak brightness over 3 seconds. There is no programmed pause at either end. When the train stops, the current pulse finishes at peak brightness. |
 | **Organic** | Each LED has a repeatable pulse rate. Nearby lights drift out of phase. |
 | **Arrival** | The pulse speeds up during the last 120 seconds before a predicted arrival. Without a current prediction for the same trip, stop sequence and platform, it uses a 2.4-second cycle. |
 | **Quiet** | Positions fade over 1.2 seconds. Shared colors blend instead of taking turns. A highlighted service takes priority. Amber alert lights stay steady. |

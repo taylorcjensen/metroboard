@@ -69,7 +69,7 @@ class Spotlight(TestCase):
                     strip = SimpleNamespace(buf=bytearray((PIXELS + INDICATORS) * 3), write=lambda: None)
                     panel = Panel(strip, [None] * 5)
                     samples = []
-                    times = ((3550, 6300, 7300, 9800, 14300) if motion == 'Pulse'
+                    times = ((3300, 6300, 7300, 9800, 14300) if motion == 'Pulse'
                              else (1600, 2700, 3100, 4100, 5900))
                     for t in (0, 300, *times):
                         frame = board.draw(t, 100)

@@ -37,6 +37,10 @@ _MASK = (1 << 29) - 1
 # Smoothstep sampled at both endpoints. Mirror for a soft periodic wave.
 _EASE = bytes((i * i * (765 - 2 * i) + 32512) // 65025 for i in range(256))
 _WAVE = bytes(_EASE[2 * min(i, 256 - i) - (i == 128)] for i in range(256))
+# Two parts linear triangle to one part smoothstep. The gentler mid-fade slope
+# and quicker turnarounds leave fewer frames rounded to peak or black on the strip.
+_PULSE = bytes((4 * min(i, 256 - i) + _WAVE[i]) // 3 for i in range(256))
+_TRAIN_CURVES = (_WAVE, _PULSE)
 
 
 def _put(buf, j, rgb, level):
@@ -64,7 +68,7 @@ class Renderer:
         self.turns = None if _c3 else [b''] * n
         self.phase = array('H', bytearray(2 * n))
         self.fade = array('H', bytearray(2 * n))
-        self.dipping = bytearray(n)
+        self.dipping = bytearray(n)  # latched at peak: 0 steady, 1 regular dip, 2 Pulse
         self.fraction = bytearray(n)  # fifths of a tick in Pulse, 128ths in Organic/Arrival
         self.speeds = None  # optional Arrival bytearray, one rate per LED
         self.radius = None
@@ -111,7 +115,7 @@ class Renderer:
                 _c3.index(self, _HOLDS, _WHITE_BIT if white else 0, int(solid), _ENTER)
                 self.style = (white, solid)
             flags = (rate_mode << 1) | int(self.in_effect)
-            _c3.trains(self, _RGB, _WAVE, _EASE, _TIMING, dt, flags)
+            _c3.trains(self, _RGB, _TRAIN_CURVES, _EASE, _TIMING, dt, flags)
             self.frame[:] = self.train
             return
         from .portable import trains

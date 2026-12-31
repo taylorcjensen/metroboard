@@ -109,12 +109,17 @@ class Output(unittest.TestCase):
                 self.assertEqual(output(300), 61)
                 self.assertEqual(strip.buf[3:3+3*len(high)], bytes(v for red, green, blue in high
                                                                   for v in (green, red, blue)))
-                descent = [output(t) for t in range(300, 3551, 10)]
+                descent = [output(t) for t in range(300, 3301, 10)]
                 self.assertEqual(descent, sorted(descent, reverse=True))
                 self.assertEqual(set(descent), set(range(62)))
+                # Even after PWM rounding, leave both endpoints within 100 ms.
+                self.assertLess(descent[10], 61)
+                self.assertGreater(descent[-11], 0)
                 self.assertEqual(strip.buf[3:6], bytes((0, 61, 0)))
                 cfg["brightness"] = 128
-                self.assertEqual(output(3550), 0)
+                self.assertEqual(output(3300), 0)
+                self.assertGreater(output(3400), 0)
+                self.assertLess(output(6200), 31)
                 self.assertEqual(output(6300), 31)
 
     def test_first_pixel_follows_white_and_blackout(self):

@@ -31,14 +31,14 @@ class LightsTest(unittest.TestCase):
         self.assertEqual(peak[2], 255)
         falling = self.pixel(1600)
         r.update([(0, 'E', False)])
-        bottom = self.pixel(3250)
+        bottom = self.pixel(3000)
         self.assertLess(bottom[2], falling[2])
         self.assertEqual(bottom, (0, 0, 0))  # finish the full dip even as the train stops
         self.assertEqual(self.pixel(6000), peak)
         self.assertEqual(self.pixel(10500), peak)
         r.update([(0, 'C', True)])
         self.assertEqual(self.pixel(12750), peak)
-        self.assertEqual(self.pixel(16000), bottom)
+        self.assertEqual(self.pixel(15750), bottom)
         self.assertEqual(self.pixel(18750), peak)
 
     def test_shared_turns_merge_duplicates_and_latch_motion(self):
@@ -57,7 +57,9 @@ class LightsTest(unittest.TestCase):
         self.assertGreater(blend[2], red[2])
         self.pixel(8300)
         r.update([(0, '1', False), (0, 'A', False)])
+        self.assertTrue(any(self.pixel(9700)))
         self.assertEqual(self.pixel(9800), (0, 0, 0))
+        self.assertTrue(any(self.pixel(9900)))
         self.assertEqual(self.pixel(12300), blue)
         self.assertEqual(self.pixel(14300), red)
         self.assertEqual(self.pixel(23800), blue)

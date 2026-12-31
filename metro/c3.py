@@ -118,7 +118,7 @@ def index(r, holds: int, white: int, solid: int, enter: int):
 
 
 @micropython.viper
-def trains(r, colors, curve, ease, timing, dt: int, flags: int):
+def trains(r, colors, curves, ease, timing, dt: int, flags: int):
     # Same timeline as Renderer._trains. Only the current and following
     # turns need a palette lookup. No allocations inside the pixel loop.
     buf = ptr8(r.train)
@@ -133,7 +133,11 @@ def trains(r, colors, curve, ease, timing, dt: int, flags: int):
     if rate_mode == 2:
         rates = ptr8(r.speeds)
     palette = ptr8(colors)
-    wave = ptr8(curve)
+    wave = ptr8(curves[0])
+    glide = ptr8(curves[1])
+    shape = 1
+    if rate_mode == 3:
+        shape = 2
     smooth = ptr8(ease)
     span = int(timing[0])
     pulse = int(timing[1])
@@ -207,29 +211,37 @@ def trains(r, colors, curve, ease, timing, dt: int, flags: int):
             if (mask & (mask - 1)) == 0:
                 moving = turn & 1
                 if moving:
-                    if phase or dipping[i]:
-                        if rate_mode == 1 or rate_mode == 2:
-                            if rate_mode == 2:
-                                rate = rates[i]
-                            else:
-                                rate = 72 + ((i * 40503 >> 10) & 63)
-                            scaled = (step % (period * 128)) * rate + fraction[i]
-                            fraction[i] = scaled & 127
-                            step = scaled >> 7
-                        phase = (phase + step) % period
-                elif phase <= 200 or phase + step >= period:
+                    if not phase and not dipping[i]:
+                        step = 0
+                    elif rate_mode == 1 or rate_mode == 2:
+                        if rate_mode == 2:
+                            rate = rates[i]
+                        else:
+                            rate = 72 + ((i * 40503 >> 10) & 63)
+                        scaled = (step % (period * 128)) * rate + fraction[i]
+                        fraction[i] = scaled & 127
+                        step = scaled >> 7
+                    # Latch the curve at peak, never on a mid-dip mode change.
+                    if not phase or phase + step >= period:
+                        dipping[i] = shape
+                    phase = (phase + step) % period
+                elif not phase or phase + step >= period or (dipping[i] != 2 and phase <= 200):
                     fraction[i] = 0
+                    dipping[i] = 0
                     phase = 0
                 else:
                     phase += step
-                dipping[i] = moving
-                if phase > 200:
+                if dipping[i] == 2:
+                    level -= glide[phase * 256 // period]
+                elif phase > 200:
                     level -= wave[(phase - 200) * 256 // (period - 200)]
             else:
                 if boundary:
-                    dipping[i] = turn & 1
+                    dipping[i] = (turn & 1) * shape
                 if tick < pulse:
-                    if dipping[i]:
+                    if dipping[i] == 2:
+                        level -= glide[tick * 256 // pulse]
+                    elif dipping[i]:
                         level -= wave[tick * 256 // pulse]
                 else:
                     blend = smooth[(tick - pulse) * 255 // (span - pulse)]
